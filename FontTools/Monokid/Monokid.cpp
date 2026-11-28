@@ -36,7 +36,7 @@
 
 int main() {
 
-	std::string const repo = EncryptString("DGRV3-Font");
+	std::string const repo = Cloud::font_repo_name;
 
 	std::filesystem::path const current_dir = std::filesystem::current_path();
 	std::filesystem::path const dist = current_dir / EncryptString("ModifiedFiles-Font");

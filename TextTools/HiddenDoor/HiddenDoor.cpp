@@ -154,30 +154,32 @@ int main(int argc, char* argv[]) {
 		if (!std::filesystem::exists(c.Filename)) {
 			LOG("ERROR: \"" + c.Filename + "\" could not be found!", HERE, "HiddenDoor");
 			LOG("The execution of the program cannot continue.", HERE, "HiddenDoor");
-			return -1;
+			return EXIT_FAILURE;
 		}
 
 		if (std::filesystem::exists("ropeway_failed.txt") || std::filesystem::exists("vgit_failed.txt")) {
 			LOG("ERROR: Interrupting compilation due to cloning error...", HERE, "HiddenDoor");
-			break;
+			return EXIT_FAILURE;
 		}
 
 		int ret = Common::executeBatch(c.Filename.c_str(), c.Arguments);
 		if (ret != 0) {
 			LOG("ERROR: \"" + c.Filename + "\" failed with exit code " + std::to_string(ret),
 				HERE, "HiddenDoor");
-			break; // stop on first failure
+			return ret; // stop on first failure
 		}
 	}
 
 	if (commands.empty()) {
 		LOG("ERROR: Couldn't find any program to run!", HERE, "HiddenDoor");
+		return EXIT_FAILURE;
 	}
 
 	LOG("All done!", HERE, "HiddenDoor");
 	LOG("\n", HERE, "HiddenDoor");
 
 	DisplayTime();
+	return EXIT_SUCCESS;
 }
 
 void DisplayTime(void) {

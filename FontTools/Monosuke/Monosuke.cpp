@@ -27,6 +27,8 @@
 #include <string>
 #include <fstream>
 #include <thread>
+#include <algorithm>
+#include <cctype>
 
 #ifdef _WIN32
 #include <Windows.h>
@@ -42,7 +44,7 @@ int main(int argc, char* argv[]) {
 	std::string ext = "";
 #endif
 
-	std::string const repo = EncryptString("DGRV3-Font");
+	std::string const repo = Cloud::font_repo_name;
 	std::filesystem::path const current_dir = std::filesystem::current_path();
 	std::filesystem::path const spcloc = current_dir / EncryptString("ModifiedFiles-Font");
 	std::filesystem::path const distr = current_dir / EncryptString("Distribute-Font");
@@ -160,8 +162,9 @@ int main(int argc, char* argv[]) {
 			continue;
 		}
 
-		// We don't want .ups files, only .spc
-		if (Common::StringContains(file_str, ".ups")) {
+		std::string extension = j.path().extension().string();
+		std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		if (extension == ".ups") {
 			continue;
 		}
 
@@ -171,7 +174,7 @@ int main(int argc, char* argv[]) {
 		}
 
 		// If it's not a .spc, continue
-		if (!Common::StringContains(file_str, ".spc") && !Common::StringContains(file_str, ".SPC")) {
+		if (extension != ".spc") {
 			continue;
 		}
 
@@ -190,11 +193,14 @@ int main(int argc, char* argv[]) {
 		std::string const& out_format = ".ups";
 		std::string const& outname = (modified.substr(0, modified.length() - out_format.length())) + "_patch" + out_format;
 #ifdef _WIN32
-		std::string const& command = "\"" + ups.string() + "\" diff --base \"" + base + "\" --modified \"" + modified + "\" --output " + outname;
+		std::string const& command = "\"" + ups.string() + "\" diff --base \"" + base + "\" --modified \"" + modified + "\" --output \"" + outname + "\"";
 #else
-		std::string const& command = ups.string() + " diff --base \"" + base + "\" --modified \"" + modified + "\" --output " + outname;
+		std::string const& command = "\"" + ups.string() + "\" diff --base \"" + base + "\" --modified \"" + modified + "\" --output \"" + outname + "\"";
 #endif
-		Common::executeBatch(command.c_str());
+		if (Common::executeBatch(command.c_str()) != 0 || !std::filesystem::is_regular_file(outname)) {
+			LOG("ERROR: UPS patch creation failed for " + modified, HERE, "Monosuke");
+			return EXIT_FAILURE;
+		}
 	}
 
 	LOG("Deleting leftover files...", HERE, "Monosuke");
@@ -202,7 +208,9 @@ int main(int argc, char* argv[]) {
 	// Delete all files in Distribute-Font which aren't .ups files
 	std::vector<std::string> todelete{};
 	for (auto const& file : std::filesystem::recursive_directory_iterator(distr)) {
-		if (Common::StringContains(file.path().string(), ".ups")) {
+		std::string extension = file.path().extension().string();
+		std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		if (extension == ".ups") {
 			continue;
 		}
 		if (file.is_directory()) {

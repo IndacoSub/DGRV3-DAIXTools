@@ -1,3 +1,9 @@
+// Team DAIX, 2026
+// HYDRAULICPRESS — RANDOMIZER INTERFACE
+//
+// This header declares script-line randomization, random value generation, and
+// preservation of special weak/agree markers during randomization.
+
 #pragma once
 
 #include <string>

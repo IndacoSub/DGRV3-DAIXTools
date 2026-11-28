@@ -25,6 +25,12 @@
 
 #include <iostream>
 #include <fstream>
+#include <stdexcept>
+#include <system_error>
+
+#ifdef _WIN32
+#include <Windows.h>
+#endif
 
 #include "files.h"
 #include "common.h"
@@ -33,14 +39,43 @@
 #include "vgit_utils.h"
 
 namespace Remote {
+	namespace {
+		bool WriteTextAtomically(fsys::path const& target, std::string const& content) {
+			fsys::path temporary = target;
+			temporary += ".daily-tmp";
+			{
+				std::ofstream output(temporary, std::ios::out | std::ios::trunc);
+				if (!output) return false;
+				output << content;
+				output.close();
+				if (!output) {
+					std::error_code cleanup_error;
+					fsys::remove(temporary, cleanup_error);
+					return false;
+				}
+			}
+#ifdef _WIN32
+			if (!MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+				std::error_code cleanup_error;
+				fsys::remove(temporary, cleanup_error);
+				return false;
+			}
+#else
+			std::error_code replace_error;
+			fsys::rename(temporary, target, replace_error);
+			if (replace_error) {
+				std::error_code cleanup_error;
+				fsys::remove(temporary, cleanup_error);
+				return false;
+			}
+#endif
+			return true;
+		}
+	}
 
 	// Clone()
-	// DAILY uses this to clone any repository required for the build:
-	//   • DGRV3-Tools
-	//   • DGRV3-Daily(-Private)
-	//   • DGRV3-Daily-Text(-Private)
-	//   • DGRV3-Daily-Log(-Private)
-	//   • DGRV3-Daily-SPC(-Private)
+	// DAILY uses this to clone each tool, source, or publication repository
+	// selected through the shared repository configuration.
 	//
 	// Steps:
 	//   1. Check Git version
@@ -51,10 +86,17 @@ namespace Remote {
 	bool Clone(std::string const& repo, std::string const& repo_url, fsys::path const& current_dir, bool const& beta, std::vector<std::string> const& taken_branches) {
 
 		// Get the current git version
-		VGit::GetGitVersion();
+		if (!VGit::GetGitVersion()) {
+			std::cerr << "Git is not available in PATH." << std::endl;
+			return false;
+		}
 
 		// Clones the main branch
-		VGit::CloneRepositoryMain(repo_url);
+		if (!VGit::CloneRepositoryMain(repo_url) || !fsys::is_directory(current_dir / repo)) {
+			std::cerr << "Could not clone repository " << repo << "." << std::endl;
+			VGitUtils::SaveToFile((current_dir / "vgit_failed.txt").string(), "main clone failed: " + repo);
+			return false;
+		}
 
 		// If we want to use beta stuff
 		if (beta) {
@@ -65,11 +107,12 @@ namespace Remote {
 				std::cout << std::endl;
 
 				// Save to file that it failed, so that we may exit early
-				VGitUtils::SaveToFile("vgit_failed.txt", ":(");
+				VGitUtils::SaveToFile((current_dir / "vgit_failed.txt").string(), "branch preparation failed: " + repo);
 
 				return false;
 			}
 		}
+		if (!fsys::is_directory(current_dir / repo)) return false;
 		return true;
 	}
 
@@ -83,12 +126,13 @@ namespace Remote {
 	//   • Stage all changes
 	//   • Commit with timestamp + metadata
 	//   • Create a tag (YYYY.MM.DD)
-	//   • Push commit and tag to origin/main
+	//   • Push commit and tag to the repository's detected default branch
 	//
 	// This is the final step of DAILY before reporting build completion.
 
 
-	void UploadToCloud(fsys::path const& current_dir, std::string const& upload_repo_name, std::string const& info) {
+	bool UploadToCloud(fsys::path const& current_dir, std::string const& upload_repo_name, std::string const& info,
+		std::string const& repo_owner, std::string const& patches_repo, std::string const& text_repo, std::string const& log_repo) {
 
 		bool const is_private = Common::StringContains(upload_repo_name, "-Private");
 		bool const is_text_repo = Common::StringContains(upload_repo_name, "-Text");
@@ -96,12 +140,17 @@ namespace Remote {
 		bool const is_spc_repo = Common::StringContains(upload_repo_name, "-SPC");
 
 		std::string const repo_path = (current_dir / upload_repo_name).string();
+		if (!fsys::is_directory(repo_path)) {
+			throw std::runtime_error("Publication failed: repository checkout is missing: " + repo_path);
+		}
 
 		std::cout << "Upload repo name: " << upload_repo_name << " in " << current_dir << std::endl;
 
 		std::cout << "Updating gitignore!" << std::endl;
 
-		Remote::UpdateGitignore(repo_path, is_text_repo || is_log_repo, !is_text_repo && !is_log_repo && !is_spc_repo, is_spc_repo);
+		if (!Remote::UpdateGitignore(repo_path, is_text_repo || is_log_repo, !is_text_repo && !is_log_repo && !is_spc_repo, is_spc_repo)) {
+			throw std::runtime_error("Publication failed before staging: could not write .gitignore for " + upload_repo_name);
+		}
 
 		std::cout << "gitignore updated!" << std::endl;
 
@@ -109,15 +158,44 @@ namespace Remote {
 
 		std::pair<std::string, std::string> const update_time = Common::GetTime();
 
-		Remote::UpdateReadme(repo_path, current_dir, update_time.first, is_private);
+		if (!Remote::UpdateReadme(repo_path, current_dir, update_time.first, repo_owner, patches_repo, text_repo, log_repo)) {
+			throw std::runtime_error("Publication failed before staging: could not update README files for " + upload_repo_name);
+		}
 
 		std::cout << "README updated!" << std::endl;
 
-		VGit::AddAll(repo_path);
-		VGit::CommitWithMessage(repo_path, "Update: " + update_time.first + info);
-		VGit::Tag(repo_path, update_time.second, update_time.first);
-		VGit::Push(repo_path, "origin", "main");
-		VGit::PushTag(repo_path, update_time.second);
+		if (!VGit::AddAll(repo_path)) {
+			throw std::runtime_error("Publication failed before commit: git add failed for " + upload_repo_name);
+		}
+		int const staged_status = System::ExecuteCD(repo_path, "git diff --cached --quiet", true);
+		if (staged_status == 0) {
+			std::cout << "No changes to publish for " << upload_repo_name << "." << std::endl;
+			return true;
+		}
+		if (staged_status != 1) {
+			throw std::runtime_error("Publication failed: could not inspect staged changes for " + upload_repo_name);
+		}
+		if (!VGit::CommitWithMessage(repo_path, "Update: " + update_time.first + info)) {
+			throw std::runtime_error("Publication failed: could not create a commit for " + upload_repo_name);
+		}
+		if (!VGit::Tag(repo_path, update_time.second, update_time.first)) {
+			throw std::runtime_error("Partial publication: commit was created locally, but tag creation failed for " + upload_repo_name);
+		}
+		std::string default_branch = VGitUtils::GetDefaultBranch(repo_path);
+		if (default_branch.empty()) {
+			default_branch = VGitUtils::GetRemoteDefaultBranch(VGitUtils::GetActualRepoURL(repo_owner, upload_repo_name));
+		}
+		if (default_branch.empty()) {
+			throw std::runtime_error("Could not determine the repository's default branch for " + repo_path);
+		}
+		if (!VGit::Push(repo_path, "origin", default_branch)) {
+			throw std::runtime_error("Partial publication: local commit and tag exist, but branch push failed for " + upload_repo_name);
+		}
+		if (!VGit::PushTag(repo_path, update_time.second)) {
+			throw std::runtime_error("Partial publication: branch push succeeded, but tag push failed for " + upload_repo_name);
+		}
+		std::cout << "Published " << upload_repo_name << " successfully." << std::endl;
+		return true;
 	}
 
 	// UpdateGitignore()
@@ -133,16 +211,11 @@ namespace Remote {
 	// The old .gitignore is deleted and replaced with a freshly generated one.
 
 
-	void UpdateGitignore(fsys::path const& file_location, bool const& allow_txt, bool const& allow_patches, bool const& allow_spc) {
+	bool UpdateGitignore(fsys::path const& file_location, bool const& allow_txt, bool const& allow_patches, bool const& allow_spc) {
 
 		auto const gitignore_file = file_location / ".gitignore";
 
 		std::cout << "Current gitignore: " << gitignore_file << std::endl;
-
-		if (!fsys::remove(gitignore_file) && fsys::exists(gitignore_file)) {
-			std::cout << "Couldn't remove old gitignore file: " << gitignore_file << "!" << std::endl;
-			return;
-		}
 
 		std::stringstream ss{};
 		
@@ -177,9 +250,7 @@ namespace Remote {
 
 		ss << "" << std::endl;
 
-		std::ofstream ofsout(gitignore_file, std::ios::out);
-		ofsout << ss.str();
-		ofsout.close();
+		return WriteTextAtomically(gitignore_file, ss.str());
 	}
 
 	// UpdateReadme()
@@ -193,30 +264,38 @@ namespace Remote {
 	// These READMEs are displayed publicly on the Daily repositories.
 
 
-	void UpdateReadme(fsys::path const& readme_location, fsys::path const& current_dir, std::string const& time, bool is_private) {
+	bool UpdateReadme(fsys::path const& readme_location, fsys::path const& current_dir, std::string const& time,
+		std::string const& repo_owner, std::string const& patches_repo, std::string const& text_repo, std::string const& log_repo) {
 
 		auto const readme_file_it = readme_location / "README.md";
-		if (!fsys::exists(readme_file_it)) {
-			std::cout << "Readme file not found!" << std::endl;
+		if (!fsys::is_regular_file(readme_file_it)) {
+			std::cerr << "README file not found: " << readme_file_it << std::endl;
+			return false;
 		}
 
 		auto const readme_file_en = readme_location / "README_EN.md";
-		if (!fsys::exists(readme_file_en)) {
-			std::cout << "English readme file not found!" << std::endl;
+		if (!fsys::is_regular_file(readme_file_en)) {
+			std::cerr << "README file not found: " << readme_file_en << std::endl;
+			return false;
 		}
 
 		std::vector<std::string> const percentages = Files::GetPercentages(current_dir);
+		if (percentages.empty()) {
+			std::cout << "Percentage report is missing or incomplete; existing README files are preserved." << std::endl;
+			return true;
+		}
 
-		UpdateReadmeIT(percentages, readme_file_it, time, is_private);
-		UpdateReadmeEN(percentages, readme_file_en, time, is_private);
+		return UpdateReadmeIT(percentages, readme_file_it, time, repo_owner, patches_repo, text_repo, log_repo) &&
+			UpdateReadmeEN(percentages, readme_file_en, time, repo_owner, patches_repo, text_repo, log_repo);
 	}
 
-	void UpdateReadmeIT(std::vector<std::string> const& percentages, fsys::path const& readme_file_it, std::string const& update_time, bool is_private) {
+	bool UpdateReadmeIT(std::vector<std::string> const& percentages, fsys::path const& readme_file_it, std::string const& update_time,
+		std::string const& repo_owner, std::string const& patches_repo, std::string const& text_repo, std::string const& log_repo) {
 
 		std::stringstream ss{};
 		ss << "## Info ##" << std::endl;
 		ss << std::endl;
-		ss << "Traduzione italiana del gioco \"Danganronpa V3: Killing Harmony\" (repository pubblica del testo)." << std::endl;
+		ss << "Traduzione italiana del gioco \"Danganronpa V3: Killing Harmony\" (repository Daily del testo)." << std::endl;
 		ss << std::endl;
 		ss << "Se la repository non è stata aggiornata per settimane, per favore apri una \"issue\" su questa repository" << std::endl;
 		ss << "o entra nel nostro server Discord per segnalare direttamente il problema (https://discord.gg/EZ4X3hxKYh)." << std::endl;
@@ -240,39 +319,20 @@ namespace Remote {
 		ss << std::endl;
 		ss << "## Altri link ##" << std::endl;
 		ss << std::endl;
-		if (is_private) {
-			ss << EncryptString("[Repo patch](https://github.com/IndacoSub/DGRV3-Daily-Private)") << std::endl;
-			ss << std::endl;
-			ss << EncryptString("[Repo testo](https://github.com/IndacoSub/DGRV3-Daily-Private-Text)") << std::endl;
-			ss << std::endl;
-			ss << EncryptString("[Repo logs](https://github.com/IndacoSub/DGRV3-Daily-Private-Log)") << std::endl;
-			ss << std::endl;
-		}
-		else {
-			ss << EncryptString("[Repo patch](https://github.com/IndacoSub/DGRV3-Daily)") << std::endl;
-			ss << std::endl;
-			ss << EncryptString("[Repo testo](https://github.com/IndacoSub/DGRV3-Daily-Text)") << std::endl;
-			ss << std::endl;
-			ss << EncryptString("[Repo logs](https://github.com/IndacoSub/DGRV3-Daily-Log)") << std::endl;
-			ss << std::endl;
-		}
+		ss << "[Repo patch](" << VGitUtils::GetActualRepoURL(repo_owner, patches_repo) << ")" << std::endl << std::endl;
+		ss << "[Repo testo](" << VGitUtils::GetActualRepoURL(repo_owner, text_repo) << ")" << std::endl << std::endl;
+		ss << "[Repo logs](" << VGitUtils::GetActualRepoURL(repo_owner, log_repo) << ")" << std::endl << std::endl;
 
-		if (!fsys::remove(readme_file_it)) {
-			std::cout << "Couldn't remove old README file!" << std::endl;
-			//return;
-		}
-
-		std::ofstream ofsout(readme_file_it, std::ios::out);
-		ofsout << ss.str();
-		ofsout.close();
+		return WriteTextAtomically(readme_file_it, ss.str());
 	}
 
-	void UpdateReadmeEN(std::vector<std::string> const& percentages, fsys::path const& readme_file_en, std::string const& update_time, bool is_private) {
+	bool UpdateReadmeEN(std::vector<std::string> const& percentages, fsys::path const& readme_file_en, std::string const& update_time,
+		std::string const& repo_owner, std::string const& patches_repo, std::string const& text_repo, std::string const& log_repo) {
 
 		std::stringstream ss{};
 		ss << "## Info ##" << std::endl;
 		ss << std::endl;
-		ss << "Italian translation for the game \"Danganronpa V3: Killing Harmony\" (public text repository)." << std::endl;
+		ss << "Italian translation for the game \"Danganronpa V3: Killing Harmony\" (Daily text repository)." << std::endl;
 		ss << std::endl;
 		ss << "If the repository hasn't been updated in some weeks, please open an issue on this repository" << std::endl;
 		ss << "or join our Discord server to report the issue directly (https://discord.gg/EZ4X3hxKYh)." << std::endl;
@@ -296,30 +356,10 @@ namespace Remote {
 		ss << std::endl;
 		ss << "## More links ##" << std::endl;
 		ss << std::endl;
-		if (is_private) {
-			ss << EncryptString("[Patch repo](https://github.com/IndacoSub/DGRV3-Daily-Private)") << std::endl;
-			ss << std::endl;
-			ss << EncryptString("[Text repo](https://github.com/IndacoSub/DGRV3-Daily-Private-Text)") << std::endl;
-			ss << std::endl;
-			ss << EncryptString("[Logs repo](https://github.com/IndacoSub/DGRV3-Daily-Private-Log)") << std::endl;
-			ss << std::endl;
-		}
-		else {
-			ss << EncryptString("[Patch repo](https://github.com/IndacoSub/DGRV3-Daily)") << std::endl;
-			ss << std::endl;
-			ss << EncryptString("[Text repo](https://github.com/IndacoSub/DGRV3-Daily-Text)") << std::endl;
-			ss << std::endl;
-			ss << EncryptString("[Logs repo](https://github.com/IndacoSub/DGRV3-Daily-Log)") << std::endl;
-			ss << std::endl;
-		}
+		ss << "[Patch repo](" << VGitUtils::GetActualRepoURL(repo_owner, patches_repo) << ")" << std::endl << std::endl;
+		ss << "[Text repo](" << VGitUtils::GetActualRepoURL(repo_owner, text_repo) << ")" << std::endl << std::endl;
+		ss << "[Logs repo](" << VGitUtils::GetActualRepoURL(repo_owner, log_repo) << ")" << std::endl << std::endl;
 
-		if (!fsys::remove(readme_file_en)) {
-			std::cout << "Couldn't remove old README file!" << std::endl;
-			//return;
-		}
-
-		std::ofstream ofsout(readme_file_en, std::ios::out);
-		ofsout << ss.str();
-		ofsout.close();
+		return WriteTextAtomically(readme_file_en, ss.str());
 	}
 }

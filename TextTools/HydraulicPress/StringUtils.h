@@ -1,3 +1,9 @@
+// Team DAIX, 2026
+// HYDRAULICPRESS — STRING UTILITIES INTERFACE
+//
+// This header declares shared string operations for trimming paths and text,
+// splitting and counting substrings, case conversion, and CLT marker handling.
+
 #pragma once
 
 #include <string>

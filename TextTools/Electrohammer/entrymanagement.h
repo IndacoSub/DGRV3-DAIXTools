@@ -1,3 +1,10 @@
+// Team DAIX, 2026
+// ELECTROHAMMER — ENTRY MAPPING INTERFACE
+//
+// This header defines the per-script Entry record and declares the helpers
+// that filter changed scripts, map them to STX/SPC targets, and group work by
+// archive for Electrohammer's compiler.
+
 #pragma once
 
 #include <filesystem>

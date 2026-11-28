@@ -1,3 +1,9 @@
+// Team DAIX, 2026
+// HYDRAULICPRESS — WORD COUNTER INTERFACE
+//
+// This header defines word/count result types and declares word-counting and
+// available-memory helpers used by HydraulicPress.
+
 #pragma once
 
 #include <string>

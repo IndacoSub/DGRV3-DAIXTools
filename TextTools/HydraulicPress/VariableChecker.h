@@ -1,3 +1,9 @@
+// Team DAIX, 2026
+// HYDRAULICPRESS — VARIABLE CHECKER INTERFACE
+//
+// This header defines records for a variable's source locations and declares
+// the scan that reports variables missing from the configured variable list.
+
 #pragma once
 
 #include <string>

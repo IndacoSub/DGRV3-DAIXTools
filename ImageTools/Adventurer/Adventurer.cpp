@@ -3,13 +3,10 @@
 
 // The majority of this code was written between 2020 and 2022
 
-// This tool's purpose is to:
-// Clone and prepare the graphics repository (DGRV3-GFX / DGRV3-AB-GFX)
-// for image patching workflows. It mirrors the behavior of Ropeway, but for image assets.
-
-// It makes use of the embedded "VGit" library (also by Team DAIX)
-// Ropeway orchestrates cloning and preparing multiple branches of the DGRV3 repo.
-// It relies on VGit/VGitUtils to perform all Git operations via shell commands.
+// This tool's purpose is to clone and prepare the graphics repository selected
+// in shared configuration for image compilation. When FileOnDemand is off, it
+// also retrieves base archives from the separately configured download repo.
+// It uses the shared VGit/VGitUtils helpers for Git and branch operations.
 
 #include <iostream>
 #include <string>
@@ -31,6 +28,7 @@
 #include "../Common/Config.h"
 #include "../Common/Cloud.h"
 #include "../Common/Common.h"
+#include "../../Shared/GitAuth.h"
 
 bool Clone(std::string const& repo, std::string const& repo_url, bool const& beta, std::vector<std::string> const& blacklist);
 
@@ -65,11 +63,11 @@ int main(int argc, char* argv[]) {
 	// Cloud::dl_repo_name determines which ZIP archive is downloaded when FileOnDemand is disabled.
 	// It must match the platform-specific graphics repo on GitHub.
 	if (Configuration::ConfigMap["UseSwitchConfiguration"]) {
-		repo = EncryptString("DGRV3-AB-GFX");
+		repo = Cloud::gfx_repo_name_switch;
 		Cloud::dl_repo_name = Cloud::dl_repo_name_switch;
 	}
 	else {
-		repo = EncryptString("DGRV3-GFX");
+		repo = Cloud::gfx_repo_name_pc;
 
 		// Xbox|PC
 		if (Configuration::ConfigMap["UseXboxConfiguration"]) {
@@ -94,17 +92,19 @@ int main(int argc, char* argv[]) {
 
 	std::filesystem::path const dgrv3path = current_dir / repo;
 
-	// Basically login automatically
-	// The credentials are stored in Common/Cloud.h
-	// Construct authenticated Git URL using stored credentials.
-	// VGit/VGitUtils use this URL for all clone operations.
-	std::string const& repo_url = VGitUtils::CalculateRepoURL(Cloud::dl_repo_owner, Cloud::dl_repo_token, Cloud::dl_repo_password, Cloud::dl_repo_owner, repo);
+	if (Cloud::repo_owner.empty() || Cloud::github_username.empty() || Cloud::github_token.empty()) {
+		LOG("ERROR: Configure Cloud::repo_owner, github_username, and github_token in Shared/Cloud.h.", HERE, "Adventurer");
+		return EXIT_FAILURE;
+	}
+	GitAuth::SetCredentials(Cloud::github_username, Cloud::github_token);
+	std::string const repo_url = VGitUtils::GetActualRepoURL(Cloud::repo_owner, repo);
 
 	// This is a list of branches that we *don't* want to compile as beta
 	// Branches that should never be treated as beta branches.
 	// Prevents accidental merging or cloning of protected branches.
 
 	std::vector<std::string> static const taken_branches{
+		MAIN_BRANCH,
 		MAIN_BRANCH_2,
 		"HEAD",
 	};
@@ -123,15 +123,26 @@ int main(int argc, char* argv[]) {
 
 	if (!Configuration::ConfigMap["FileOnDemand"]) {
 
-		LOG("Downloading SPC repository...", HERE, "Adventurer");
-
-		// TODO: Why not clone using GitHub token?
-		std::string command = "curl -s -H \"Authorization: token " + Cloud::dl_repo_token + "\" --retry 3 --retry-delay 1 -LO https://github.com/" +
-			Cloud::dl_repo_owner + "/" + Cloud::dl_repo_name + "/archive/refs/heads/main.zip";
-
-		// System or Common::ExecuteBatch?
-		if (Common::executeBatch(command.c_str()) != 0) {
-			LOG("Command failed: " + command, HERE, "Adventurer");
+		LOG("Downloading the configured base-file repository...", HERE, "Adventurer");
+		std::string const download_owner = Cloud::DownloadRepoOwner();
+		std::string const download_username = Cloud::dl_repo_username.empty() ? Cloud::github_username : Cloud::dl_repo_username;
+		std::string const download_token = Cloud::dl_repo_token.empty() ? Cloud::github_token : Cloud::dl_repo_token;
+		if (download_owner.empty() || Cloud::dl_repo_name.empty() || download_username.empty() || download_token.empty()) {
+			LOG("ERROR: Configure the private base-file repository and credentials in Shared/Cloud.h.", HERE, "Adventurer");
+			return EXIT_FAILURE;
+		}
+		GitAuth::SetCredentials(download_username, download_token);
+		std::string const download_url = VGitUtils::GetActualRepoURL(download_owner, Cloud::dl_repo_name);
+		std::string const download_branch = VGitUtils::GetRemoteDefaultBranch(download_url);
+		if (download_branch.empty()) {
+			LOG("ERROR: Could not determine the base-file repository's default branch.", HERE, "Adventurer");
+			return EXIT_FAILURE;
+		}
+		std::string const archive_url = "https://github.com/" + download_owner + "/" + Cloud::dl_repo_name +
+			"/archive/refs/heads/" + download_branch + ".zip";
+		if (GitAuth::RunCurl({ "--fail", "--silent", "--show-error", "--retry", "3", "--retry-delay", "1", "--output", "main.zip", archive_url }) != 0) {
+			LOG("ERROR: The configured base-file archive download failed.", HERE, "Adventurer");
+			return EXIT_FAILURE;
 		}
 	}
 
@@ -149,12 +160,12 @@ bool Clone(std::string const& repo, std::string const& repo_url, bool const& bet
 	constexpr static const bool merge_branches = true;
 
 	// Get the current git version
-	VGit::GetGitVersion();
+	if (!VGit::GetGitVersion()) return false;
 
 	// Clones the main branch
 	// Always clone the main branch first. Beta branches (if enabled) are merged on top of it.
 
-	VGit::CloneRepositoryMain(repo_url);
+	if (!VGit::CloneRepositoryMain(repo_url) || !std::filesystem::is_directory(repo)) return false;
 
 	// If we want to use beta stuff
 	// Attempt to clone and merge beta branches. If this fails, the tool writes vgit_failed.txt

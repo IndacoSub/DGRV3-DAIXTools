@@ -1,7 +1,11 @@
 // Team DAIX, 2026
-// CONFIG
+// TEXTTOOLS — CONFIGURATION
 
 // The majority of this code was written between 2020 and 2022
+//
+// This header defines TextTools' default options and parses TextConfig.config
+// values used for platform filtering, variable handling, randomization, file
+// selection, and word-counting behavior.
 
 #pragma once
 

@@ -39,11 +39,11 @@ int main() {
 	std::string repo{};
 
 	if (Configuration::ConfigMap["UseSwitchConfiguration"]) {
-		repo = EncryptString("DGRV3-AB-GFX");
+		repo = Cloud::gfx_repo_name_switch;
 		Cloud::dl_repo_name = Cloud::dl_repo_name_switch;
 	}
 	else {
-		repo = EncryptString("DGRV3-GFX");
+		repo = Cloud::gfx_repo_name_pc;
 
 		// Xbox|PC
 		if (Configuration::ConfigMap["UseXboxConfiguration"]) {

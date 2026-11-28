@@ -50,7 +50,7 @@ int main(int argc, char* argv[]) {
 
 	bool static constexpr UseNewSTXTool = true;
 
-	std::string const repo = EncryptString("DGRV3");
+	std::string const repo = Cloud::text_repo_name;
 
 	std::filesystem::path const dgrv3path = current_dir / repo;
 	std::filesystem::path const where = (dgrv3path / EncryptString("base_spc"));

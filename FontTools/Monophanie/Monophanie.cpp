@@ -4,7 +4,8 @@
 // The majority of this code was written between 2020 and 2022
 
 // This tool's purpose is:
-// Monophanie extracts the font-related .7z archives inside DGRV3-Font/base_spc
+// Monophanie extracts font-related .7z archives inside the configured font
+// repository's base_spc folder
 // and prepares the working font directory for FontTools. It performs:
 //
 //   • Extraction of SPCTool and HTFont archives via 7za
@@ -37,9 +38,9 @@
 int main() {
 
 	// Repository name (and also folder)
-	const std::string repo = EncryptString("DGRV3-Font");
+	const std::string repo = Cloud::font_repo_name;
 
-	// Locate the DGRV3-Font repository and its base_spc folder.
+	// Locate the configured font repository and its base_spc folder.
 	// Monophanie expects the repo to have been cloned by Monotaro.
 
 	std::filesystem::path const current_dir = std::filesystem::current_path();
@@ -73,7 +74,7 @@ int main() {
 	std::filesystem::path const _7za = "7za";
 #endif
 
-	std::filesystem::path const cur_font = current_dir / "DGRV3-Font";
+	std::filesystem::path const cur_font = current_dir / Cloud::font_repo_name;
 	if (!std::filesystem::exists(cur_font)) {
 		LOG("ERROR: " + cur_font.string() + " could not be found!", HERE, "Monophanie");
 		return EXIT_FAILURE;

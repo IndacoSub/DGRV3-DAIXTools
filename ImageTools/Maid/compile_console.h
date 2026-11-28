@@ -29,7 +29,7 @@ namespace Console {
 
 	bool CompileConsole(std::filesystem::path const& current_dir, std::string const& repo, std::string const& basefolder);
 	std::vector<Common::FileStructure> PreprocessPNG(std::filesystem::path const& dgrv3path, std::filesystem::path const& where, std::string const& repo, std::vector<std::string>& seen);
-	void CompileImages(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string> const& seen);
+	bool CompileImages(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string> const& seen);
 	bool DownloadABOrAsset(std::string const& output_file, std::string const& dl_repo_path, int const& tryno);
 	Common::SplitType SortEntriesByABOrAsset(std::vector<Common::FileStructure> const& entries, std::vector<std::string> const& container_list);
 	void CalculateAllEntriesABOrAsset(std::vector<Common::FileStructure> const& entries);

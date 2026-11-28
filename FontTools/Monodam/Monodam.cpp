@@ -4,7 +4,7 @@
 // The majority of this code was written between 2020 and 2022
 
 // This tool's purpose is:
-// Monodam compiles all font variants inside DGRV3-Font by invoking HTFont
+// Monodam compiles font variants inside the configured font repository by invoking HTFont
 // (from the older Harmony-Tools suite) and then inserting the resulting
 // STX/SRDV files into the correct SPC archives using SpcTool.
 //
@@ -45,10 +45,10 @@
 int main() {
 
 	// Repository name (and also folder)
-	// Locate the DGRV3-Font repository and its base_spc folder.
+	// Locate the configured font repository and its base_spc folder.
 	// Monodam expects the repo to have been cloned by Monotaro and prepared by Monophanie.
 
-	const std::string repo = EncryptString("DGRV3-Font");
+	const std::string repo = Cloud::font_repo_name;
 
 	std::filesystem::path const current_dir = std::filesystem::current_path();
 	std::filesystem::path const dgrv3path = current_dir / repo;

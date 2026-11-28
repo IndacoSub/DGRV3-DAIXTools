@@ -99,7 +99,7 @@ int main(int argc, char* argv[]) {
 
 	std::filesystem::path const spcloc = current_dir / EncryptString("ModifiedFiles");
 	std::filesystem::path const distr = current_dir / EncryptString("Distribute");
-	std::filesystem::path const dgrv3 = current_dir / EncryptString("DGRV3");
+	std::filesystem::path const dgrv3 = current_dir / Cloud::text_repo_name;
 	std::filesystem::path const bases = dgrv3 / EncryptString("base_spc");
 	std::filesystem::path const where = bases;
 	std::filesystem::path const ups = bases / EncryptString(("ups" + ext));

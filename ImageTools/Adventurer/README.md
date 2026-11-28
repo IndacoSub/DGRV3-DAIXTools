@@ -50,17 +50,13 @@ Depending on configuration:
 | Xbox    | `DGRV3-GFX`     | `base_spc` |
 | Switch  | `DGRV3-AB-GFX`  | `base_ab`  |
 
-### 3. **Constructs authenticated GitHub URLs**
-Uses credentials stored in `Cloud.h`:
-
-- Username  
-- Token  
-- Password (deprecated, token used instead)
+### 3. **Authenticates Git and downloads**
+Repository names, owner, username, and token are configured in `Shared/Cloud.h`. `GitAuth` supplies credentials to Git and curl without placing the token in the URL or command line. Git Credential Manager and GitHub CLI are not required.
 
 ### 4. **Clones the main branch**
 Equivalent to:
 
-git clone --recursive https://TOKEN@github.com/OWNER/DGRV3-GFX
+git clone --recursive https://github.com/OWNER/REPOSITORY
 
 
 ### 5. **Optionally clones & merges beta branches**
@@ -76,7 +72,7 @@ This is identical to Ropeway’s beta‑branch logic.
 ### 6. **Downloads ZIP archives (if FileOnDemand disabled)**
 If FileOnDemand is **false**, Adventurer bypasses Git and downloads:
 
-https://github.com/OWNER/REPO/archive/refs/heads/main.zip
+https://github.com/OWNER/REPOSITORY/archive/refs/heads/DEFAULT_BRANCH.zip
 
 
 This is used for platforms where Git LFS or large file downloads are unreliable.

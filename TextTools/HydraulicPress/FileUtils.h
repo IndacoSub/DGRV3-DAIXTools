@@ -1,3 +1,9 @@
+// Team DAIX, 2026
+// HYDRAULICPRESS — FILE UTILITIES INTERFACE
+//
+// This header declares helpers for selecting and parsing variable files,
+// reading changed-hash lists, choosing script files, and deriving folder names.
+
 #pragma once
 
 #include <string>

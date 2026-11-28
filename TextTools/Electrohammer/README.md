@@ -1003,7 +1003,7 @@ and executes it through:
 Common::executeBatch()
 ```
 
-After execution, it assumes the STX file exists beside the original TXT and derives the output name by changing:
+After execution, it checks the process result and verifies that the STX file exists beside the original TXT. The output path is derived by replacing the extension:
 
 ```text
 txt
@@ -1197,24 +1197,18 @@ The source notes that this produces a substantial performance improvement compar
 
 # ⚡ Multithreaded STX Compilation
 
-When the legacy pipeline is active and multiple hardware threads are available, ElectroHammer launches a detached `std::jthread` for each STX entry.
+When the legacy pipeline is active, ElectroHammer uses a bounded `std::jthread` worker pool for STX entries. The pool runs at most four workers at once. The current new STX pipeline invokes `DRV3_STX_TOOL` once for the batch.
 
 Conceptually:
 
 ```text
-Entry 1 → thread
-Entry 2 → thread
-Entry 3 → thread
+Entry 1 ─┐
+Entry 2 ─┼─ bounded worker pool (maximum 4)
+Entry 3 ─┘
 ...
 ```
 
-The program then waits for the atomic:
-
-```text
-STXCompiled
-```
-
-to reach the total entry count. 
+The caller joins all workers and stops if any STX command fails or an expected output is missing.
 
 ---
 
@@ -1222,7 +1216,7 @@ to reach the total entry count.
 
 After STX compilation is complete, entries are grouped by SPC.
 
-Then one detached thread is launched per SPC group.
+SPC groups run through the same bounded worker pool, with no more than four groups processing at once.
 
 Conceptually:
 
@@ -1240,13 +1234,7 @@ game_resident entries
       └── Thread C → game_resident_US.spc
 ```
 
-The program waits until:
-
-```text
-SPCCompiled
-```
-
-equals the number of groups. 
+The caller joins all workers and reports failure if any insertion command fails.
 
 ---
 
@@ -1258,50 +1246,13 @@ ElectroHammer checks:
 std::thread::hardware_concurrency()
 ```
 
-If the result is:
-
-```text
-0
-```
-
-or:
-
-```text
-1
-```
-
-it uses the single-thread path.
-
-The source explicitly falls back to single-threaded compilation when no useful hardware concurrency is available. 
+The pool uses one worker if the hardware concurrency query returns `0`, and never creates more than four workers. The new batch STX tool remains a single invocation.
 
 ---
 
 # ⚠️ Thread Synchronization
 
-The multithreaded implementation uses atomic counters:
-
-```text
-STXCompiled
-SPCCompiled
-```
-
-as completion counters.
-
-The program waits using loops equivalent to:
-
-```text
-while (STXCompiled < entry_count);
-```
-
-and:
-
-```text
-while (SPCCompiled < group_count);
-```
-
-This is a busy-wait rather than a condition-variable-based synchronization mechanism.
-
-The source also deliberately sleeps for 500 ms after STX compilation before starting SPC grouping, apparently as an additional safety margin. 
+Worker threads are joined directly. There are no detached workers, completion counters, busy-wait loops, or fixed post-compilation delay.
 
 ---
 
@@ -2033,16 +1984,14 @@ This means the external tool's output convention is an implicit contract.
 
 The new STX staging directories receive only the basename.
 
-Therefore:
+Before files are flattened into those folders, ElectroHammer checks for basename collisions (case-insensitively) and stops with an error if two different source paths would overwrite each other. Previously:
 
 ```text
 folderA/foo.txt
 folderB/foo.txt
 ```
 
-can collide.
-
-This is a significant limitation for repositories containing duplicate filenames.
+could collide; the current implementation rejects that input before copying.
 
 ---
 
@@ -2062,32 +2011,9 @@ Developers should take care when adding similarly named directories.
 
 ---
 
-## 6. Busy-wait synchronization
+## 6. Bounded worker pool
 
-The multithreaded build uses atomic counters with polling loops.
-
-This is functional but not especially efficient from a synchronization perspective.
-
-A future implementation could replace this with:
-
-```text
-condition_variable
-future
-latch
-barrier
-```
-
-or another blocking synchronization primitive.
-
----
-
-## 7. Detached threads
-
-The STX and SPC worker threads are launched using detached `std::jthread`s.
-
-Completion is tracked through atomics rather than explicit thread joining.
-
-This makes the correctness of the completion counters particularly important.
+Legacy STX compilation and SPC insertion use a joined worker pool capped at four workers. The batch STX tool runs once for all selected text files. Tool exit codes and expected output files are checked, and failures stop the build before success is reported.
 
 ---
 

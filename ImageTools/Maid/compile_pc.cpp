@@ -30,6 +30,7 @@
 
 #include "../Common/Cloud.h"
 #include "../Common/Common.h"
+#include "../../Shared/GitAuth.h"
 
 namespace PC {
 
@@ -83,7 +84,7 @@ namespace PC {
 		// Compile all standard PNG → SRD → SPC transformations.
 		// Handles SRD generation, SPC repacking, and multithreaded execution.
 
-		PC::CompileImages(fs_vec, seen_spc_raw, seen_srd, where, dgrv3path);
+		if (!PC::CompileImages(fs_vec, seen_spc_raw, seen_srd, where, dgrv3path)) return false;
 
 		// Inject minigame assets manually.
 		// These files do not follow normal SRD/SPC structure and must be inserted
@@ -183,7 +184,7 @@ namespace PC {
 		std::vector<Common::FileStructure> fs_vec{};
 		std::filesystem::path const current_dir = std::filesystem::current_path();
 
-		// Iterate through the repository folder (DGRV3-GFX)
+		// Iterate through the configured PC/Xbox graphics repository.
 		// And look for .png files inside any subdirectory
 		for (auto const& file : std::filesystem::recursive_directory_iterator(dgrv3path)) {
 
@@ -450,7 +451,7 @@ namespace PC {
 
 				if (Configuration::ConfigMap["FileOnDemand"]) {
 					if (!std::filesystem::exists(fspc)) {
-						DownloadSPC(fspc, fspc);
+						if (!DownloadSPC(fspc, fspc)) return {};
 						if (!std::filesystem::exists(fspc)) {
 							fspc = fspc.substr(0, fspc.length() - fpspc.extension().string().length());
 							fspc += ".SPC";
@@ -672,7 +673,7 @@ namespace PC {
 		++SRDCompiled;
 	}
 
-	void CompileImages(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string> const& spc_list, std::vector<std::string> const& srd_list,
+	bool CompileImages(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string> const& spc_list, std::vector<std::string> const& srd_list,
 		std::filesystem::path const& where, std::filesystem::path const& dgrv3path) {
 
 		std::filesystem::path const current_dir = std::filesystem::current_path();
@@ -685,7 +686,7 @@ namespace PC {
 
 			for (auto const& file : spc_list) {
 				if (!std::filesystem::exists(file)) {
-					DownloadSPC(file, file);
+					if (!DownloadSPC(file, file)) return false;
 				}
 			}
 		}
@@ -721,7 +722,7 @@ namespace PC {
 				auto const diff = std::chrono::duration_cast<std::chrono::seconds>(now - start_time);
 				if (diff.count() > 300) {
 					LOG("ERROR: Too much time passed calculating SRDs!", HERE, "Maid");
-					return;
+					return false;
 				}
 			}
 		}
@@ -750,7 +751,7 @@ namespace PC {
 				auto const diff = std::chrono::duration_cast<std::chrono::seconds>(now - start_time);
 				if (diff.count() > 1000) {
 					LOG("Too much time passed calculating SPCs!", HERE, "Maid");
-					return;
+					return false;
 				}
 			}
 		}
@@ -775,10 +776,9 @@ namespace PC {
 			std::string const goes_into_path_str = goes_into_path.string();
 			if (!std::filesystem::exists(goes_into_path)) {
 				// How the F do you go from (nil / "flash" / "adv" / "spcpack" / "chara_name_US.spc").string()) to the download URL?
-				DownloadSPC(goes_into_path_str, goes_into_path_str);
-				if (!std::filesystem::exists(goes_into_path)) {
+				if (!DownloadSPC(goes_into_path_str, goes_into_path_str) || !std::filesystem::exists(goes_into_path)) {
 					LOG("WARNING: Couldn't download the file: (" + goes_into + ") " + goes_into_path.string(), HERE, "Maid");
-					continue;
+					return false;
 				}
 			}
 
@@ -791,6 +791,7 @@ namespace PC {
 		}
 
 		LOG("Done!", HERE, "Maid");
+		return true;
 	}
 
 	void DeleteUnchanged(std::filesystem::path const& dgrv3path, std::vector<std::string> const& changed_files) {
@@ -974,7 +975,7 @@ namespace PC {
 		LOG("\n", HERE, "Maid");
 	}
 
-	void DownloadSPC(std::string const& output_spc, std::string const& dl_repo_path) {
+	bool DownloadSPC(std::string const& output_spc, std::string const& dl_repo_path) {
 
 		std::string dl_output = output_spc;
 		std::string folder = dl_repo_path;
@@ -983,7 +984,7 @@ namespace PC {
 		std::size_t const findrepo = folder.find(Cloud::dl_repo_name);
 		if (findrepo == std::string::npos) {
 			LOG("ERROR: Invalid download repository: " + Cloud::dl_repo_name + " (couldn't be find inside " + folder + ")!", HERE, "Maid");
-			return;
+			return false;
 		}
 
 		// Trim everything before repo name
@@ -997,61 +998,35 @@ namespace PC {
 		folder = ReplaceLastOccurrence(folder, "us", "US");
 		dl_output = ReplaceLastOccurrence(dl_output, "us", "US");
 
-		std::string const output_spc_noname = std::filesystem::path(output_spc).parent_path().string();
-		std::filesystem::create_directories(output_spc_noname);
+		std::filesystem::path const output_parent = std::filesystem::path(output_spc).parent_path();
+		if (!output_parent.empty()) std::filesystem::create_directories(output_parent);
 
 		//std::cout << "Downloading: " << combined << std::endl;
 
-		// First download attempt (authenticated)
-		std::string command = "curl -s -H \"Authorization: token " + Cloud::dl_repo_token +"\" -L https://raw.githubusercontent.com/" +
-			Cloud::dl_repo_owner + "/" + Cloud::dl_repo_name + "/" + Cloud::dl_branch + "/" + folder +
-			" --retry 3 --retry-delay 1 --create-dirs -o " + dl_output;
+		std::string const url_base = "https://raw.githubusercontent.com/" + Cloud::DownloadRepoOwner() + "/" + Cloud::dl_repo_name + "/" + Cloud::dl_branch + "/";
+		std::string const original_folder = folder;
+		std::string const original_output = dl_output;
+		std::error_code remove_error;
+		std::filesystem::remove(dl_output, remove_error);
+		int download_status = GitAuth::RunCurl({ "--fail", "--silent", "--show-error", "--location", "--retry", "3", "--retry-delay", "1", "--create-dirs", "--output", dl_output, url_base + folder });
+		bool downloaded = download_status == 0 && std::filesystem::is_regular_file(dl_output);
 
-		if (Common::executeBatch(command.c_str(), {}, true) != 0) {
-			//LOG("Command failed: " + command, HERE, "Maid");
+		// Some base repositories store these files with an uppercase SPC extension.
+		if (!downloaded) {
+			std::filesystem::remove(dl_output, remove_error);
+			folder = std::regex_replace(original_folder, std::regex("spc"), "SPC");
+			dl_output = std::regex_replace(original_output, std::regex("spc"), "SPC");
+			std::filesystem::remove(dl_output, remove_error);
+			download_status = GitAuth::RunCurl({ "--fail", "--silent", "--show-error", "--location", "--retry", "3", "--retry-delay", "1", "--create-dirs", "--output", dl_output, url_base + folder });
+			downloaded = download_status == 0 && std::filesystem::is_regular_file(dl_output);
+		}
+		if (!downloaded) {
+			LOG("ERROR: Couldn't download: " + folder, HERE, "Maid");
+			return false;
 		}
 
-		// Validate download: GitHub raw returns "404: Not Found" as file content
-		bool spc_exists = std::filesystem::exists(output_spc);
-		bool valid_file = true;
-		if (spc_exists) {
-			std::ifstream inspc(output_spc, std::ios::in);
-			std::stringstream ss{};
-			ss << inspc.rdbuf();
-			inspc.close();
-			valid_file = ss.str() != "404: Not Found";
-		}
-
-		// If invalid, retry using uppercase ".SPC"
-		if (!spc_exists || !valid_file) {
-			if (spc_exists) {
-#ifdef _WIN32
-				DeleteFileA(dl_output.c_str());
-#else
-				std::filesystem::remove(dl_output);
-#endif
-			}
-			folder = std::regex_replace(folder, std::regex("spc"), "SPC");
-			dl_output = std::regex_replace(dl_output, std::regex("spc"), "SPC");
-
-			command = "curl -s https://raw.githubusercontent.com/" +
-				Cloud::dl_repo_owner + "/" + Cloud::dl_repo_name + "/" + Cloud::dl_branch + "/" + folder +
-				" -o " + dl_output;
-
-			// System or Common::ExecuteBatch?
-			Common::executeBatch(command.c_str());
-
-			spc_exists = std::filesystem::exists(output_spc);
-			if (spc_exists) {
-				std::ifstream inspc(output_spc, std::ios::in);
-				std::stringstream ss{};
-				ss << inspc.rdbuf();
-				inspc.close();
-				valid_file = ss.str() != "404: Not Found";
-			}
-			if (!spc_exists || !valid_file) {
-				LOG("WARNING: Couldn't download: " + folder, HERE, "Maid");
-			}
+		if (dl_output != output_spc) {
+			std::filesystem::copy_file(dl_output, output_spc, std::filesystem::copy_options::overwrite_existing);
 		}
 
 		// Mirror downloaded SPC into working folder (danganronpa_files_copy)
@@ -1061,6 +1036,7 @@ namespace PC {
 		std::string const selout = std::filesystem::path(selected_out).parent_path().string();
 		std::filesystem::create_directories(selout);
 		std::filesystem::copy_file(dl_output, selected_out, std::filesystem::copy_options::overwrite_existing);
+		return true;
 	}
 
 	std::string ReplaceLastOccurrence(const std::string& str, const std::string& from, const std::string& to) {

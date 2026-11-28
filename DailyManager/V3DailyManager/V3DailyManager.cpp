@@ -13,13 +13,9 @@
 //   • Argument parsing and build‑mode selection
 //   • Safe‑mode checks to prevent accidental execution in dirty folders
 //
-//   • Automatic GitHub authentication (username/token/password)
-//   • Cloning all Daily repositories:
-//         - DGRV3-Daily(-Private)
-//         - DGRV3-Daily-Text(-Private)
-//         - DGRV3-Daily-Log(-Private)
-//         - DGRV3-Daily-SPC(-Private)
-//         - DGRV3-Tools (toolchain)
+//   • Git authentication using credentials configured in Shared/Cloud.h
+//   • Cloning the configured DAILY, toolchain, text, graphics, font, and
+//     publication repositories, which may be private
 //
 //   • Running external toolchains (NOT part of Daily):
 //         - TextTools (StackedBooks)
@@ -46,7 +42,7 @@
 //   • Cloud upload of patches, text, logs, and SPCs:
 //         - Commit
 //         - Tag creation (YYYY.MM.DD)
-//         - Push to origin/main
+//         - Push to each repository's detected default branch
 //
 //   • Build timing, version stamping, and metadata generation
 //   • Writing URL files for external automation
@@ -54,22 +50,20 @@
 // ---------------------------------------------------------------------------
 // *** EXTREMELY IMPORTANT WARNING ***
 //
-// V3DailyManager uses two cleanup functions — DeleteEverything() and
-// DeleteEverything2() — which are **high‑risk destructive operations**.
-// They will delete **EVERY FILE AND FOLDER THEY FIND**, except for a small
-// whitelist of executables and source files.
+// V3DailyManager refuses to start in a non-empty launch folder unless --unsafe
+// is specified. Build work happens in a dedicated DAILY-Staging subfolder.
+// Staging cleanup checks its owner marker and visits named build outputs.
+// Some lower-level delete helpers remove a whole path supplied by their caller.
 //
 // DAILY MUST ONLY be run inside:
 //     • an EMPTY folder,
 //     • OR a folder containing ONLY the DAILY executables,
 //     • unless the user explicitly provides the --unsafe flag.
 //
-// Running DAILY without --unsafe is safe: safe‑mode prevents execution in
-// non‑empty folders.
+// Keep this launch-folder check enabled for normal runs. In particular, do not
+// start the manager from a Downloads folder containing unrelated files.
 //
-// Running DAILY with --unsafe WILL DELETE FILES.  
-// These functions are intentionally dangerous to guarantee a clean build
-// environment. Use with extreme caution.
+// --unsafe only bypasses the launch-folder check; it does not broaden cleanup.
 // ---------------------------------------------------------------------------
 //
 // DAILY does not compile anything itself — it simply *runs* external tools,
@@ -84,9 +78,13 @@
 #include <chrono>
 #include <array>
 #include <algorithm>
+#include <cctype>
 #include <set>
 #include <thread>
 #include <unordered_set>
+#include <fstream>
+#include <stdexcept>
+#include <cstdlib>
 
 #include "vgit_utils.h"
 
@@ -95,43 +93,98 @@
 #include "files.h"
 #include "process.h"
 #include "distribution.h"
+#include "../../Shared/GitAuth.h"
 
 inline bool any_arg = false;
 
-std::pair<bool, int> ArgFound(std::vector<std::string> const& arg_list, std::string const& single_arg);
 void HandleArgs(std::vector<std::string> const& arg_list);
-void Start(int argc, char** argv);
+int Start(int argc, char** argv);
+
+namespace {
+	bool IsRepositorySegment(std::string const& value) {
+		if (value.empty() || value == "." || value == ".." || value.front() == '-') return false;
+		return std::all_of(value.begin(), value.end(), [](unsigned char c) {
+			return std::isalnum(c) || c == '-' || c == '_' || c == '.';
+		});
+	}
+
+	bool IsManagerOwnedStagingPath(fsys::path const& path, fsys::path const& launch_dir) {
+		std::error_code ec;
+		fsys::path const relative = fsys::relative(path, launch_dir, ec);
+		if (ec || relative.empty() || *relative.begin() != "DAILY-Staging") return false;
+		fsys::path const stage_root = launch_dir / "DAILY-Staging";
+		for (auto const& entry : fsys::directory_iterator(stage_root, ec)) {
+			if (ec || !entry.is_directory()) continue;
+			std::error_code rel_ec;
+			fsys::path const stage_relative = fsys::relative(path, entry.path(), rel_ec);
+			if (!rel_ec && !stage_relative.empty() && *stage_relative.begin() != ".." &&
+				fsys::exists(entry.path() / ".v3daily-staging-owner")) return true;
+		}
+		return false;
+	}
+
+	bool IsAllowedDailyRuntimeFile(fsys::path const& path, fsys::path const& launch_dir, fsys::path const& executable) {
+		std::error_code ec;
+		fsys::path const absolute_path = fsys::weakly_canonical(path, ec);
+		if (!ec && !executable.empty() && absolute_path == executable) return true;
+		if (path.parent_path() != launch_dir) return false;
+		static std::unordered_set<std::string> const runtime_files{
+			"V3DailyManager.exe", "_V3DailyManager.exe", "V3DMGUI.exe", "7za.exe", "ups.exe",
+			"V3ImageUnpacker.exe", "V3FontUnpacker.exe", "D3DCompiler_47_cor3.dll", "PenImc_cor3.dll",
+			"PresentationNative_cor3.dll", "vcruntime140_cor3.dll", "wpfgfx_cor3.dll"
+		};
+		return runtime_files.contains(path.filename().string());
+	}
+
+	fsys::path MakeDailyStagingDirectory(fsys::path const& launch_dir) {
+		fsys::path const staging_root = launch_dir / "DAILY-Staging";
+		fsys::create_directories(staging_root);
+		for (int attempt = 0; attempt < 5; ++attempt) {
+			auto const stamp = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+			fsys::path const stage = staging_root / std::to_string(stamp + attempt);
+			std::error_code ec;
+			if (!fsys::create_directory(stage, ec)) continue;
+			std::ofstream marker(stage / ".v3daily-staging-owner", std::ios::out | std::ios::trunc);
+			if (!marker) {
+				fsys::remove(stage, ec);
+				throw std::runtime_error("Could not mark DAILY staging directory: " + stage.string());
+			}
+			marker << "V3DailyManager staging directory\n";
+			marker.close();
+			if (!marker) {
+				fsys::remove_all(stage, ec);
+				throw std::runtime_error("Could not write DAILY staging ownership marker: " + stage.string());
+			}
+			return stage;
+		}
+		throw std::runtime_error("Could not create a unique DAILY staging directory under " + staging_root.string());
+	}
+}
 
 int main(int argc, char** argv) {
-
-	Common::executeBatch("cls");
 
 	bool has_args = argc > 1;
 	std::vector<std::string> arg_list{};
 
-	if (has_args) {
-		std::unordered_set<std::string> seen;
-
-		for (int i = 1; i < argc; i++) {
-			std::string s{ argv[i] };
-			//std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); });
-
-			// Only add if not already seen
-			if (seen.insert(s).second) {
-				arg_list.push_back(s);
+	try {
+		if (has_args) {
+			for (int i = 1; i < argc; i++) {
+				arg_list.emplace_back(argv[i]);
 			}
-		}
 
 		// HandleArgs processes all flags such as:
 		//   --pc, --switch, --xbox, --text-only, --gfx-only, --font-only,
 		//   --no-text, --no-gfx, --no-font, --no-cloud,
-		//   --text-config, --gfx-config, --font-config,
-		//   --public, --unsafe, --gui, --all
+		//   --text-config, --gfx-config, --font-config, --repo-owner, --base-repo,
+		//   --public, --repo-owner, --base-repo, --unsafe, --gui, --all
 		//
 		// These flags determine what DAILY will build and upload.
 
-		HandleArgs(arg_list);
-	}
+			HandleArgs(arg_list);
+			if (!any_arg) {
+				throw std::invalid_argument("No recognized arguments were provided.");
+			}
+		}
 
 	if (!any_arg) {
 		std::this_thread::sleep_for(std::chrono::seconds(4));
@@ -145,34 +198,17 @@ int main(int argc, char** argv) {
 
 	std::cout << std::endl;
 
-	Start(argc, argv);
-
-	return EXIT_SUCCESS;
-}
-
-// ArgFound checks whether a specific argument exists in the list.
-// It also updates the global any_arg flag to indicate that at least
-// one argument was recognized.
-
-std::pair<bool, int> ArgFound(std::vector<std::string> const& arg_list, std::string const& single_arg)
-{
-	int ret = -1;
-	auto const arg_it = std::find(arg_list.begin(), arg_list.end(), single_arg);
-	bool const found_arg = arg_it != arg_list.end();
-
-	if (found_arg) {
-		std::cout << "Arg recognized: " << single_arg << std::endl;
-		ret = std::distance(arg_list.begin(), arg_it);
+		return Start(argc, argv);
 	}
-
-	any_arg |= found_arg;
-
-	return { found_arg, ret };
+	catch (std::exception const& error) {
+		std::cerr << "DAILY failed: " << error.what() << std::endl;
+		return EXIT_FAILURE;
+	}
 }
 
 // HandleArgs interprets all command‑line flags and sets global state:
 //
-//   • private_repo / public_repo
+//   • the selected Daily repository name set
 //   • build_platforms (PC, Switch, Xbox, etc.)
 //   • no_text / no_gfx / no_font
 //   • no_cloud
@@ -200,7 +236,7 @@ void HandleArgs(std::vector<std::string> const& arg_list) {
 		};
 
 		if (arg == "--public") {
-			private_repo = false;
+			use_private_daily_names = false;
 			any_arg_found = true;
 		}
 		else if (arg == "--pc") {
@@ -286,7 +322,7 @@ void HandleArgs(std::vector<std::string> const& arg_list) {
 				std::cout << "Text Config: " << val << "\n";
 			}
 			else {
-				std::cout << "Invalid or missing text config\n";
+				throw std::invalid_argument("--text-config requires a directory name.");
 			}
 			any_arg_found = true;
 		}
@@ -296,6 +332,9 @@ void HandleArgs(std::vector<std::string> const& arg_list) {
 				specific_gfx_config = val;
 				std::cout << "GFX Config: " << val << "\n";
 			}
+			else {
+				throw std::invalid_argument("--gfx-config requires a directory name.");
+			}
 			any_arg_found = true;
 		}
 		else if (arg == "--font-config") {
@@ -304,6 +343,27 @@ void HandleArgs(std::vector<std::string> const& arg_list) {
 				specific_font_config = val;
 				std::cout << "Font Config: " << val << "\n";
 			}
+			else {
+				throw std::invalid_argument("--font-config requires a directory name.");
+			}
+			any_arg_found = true;
+		}
+		else if (arg == "--repo-owner") {
+			std::string value;
+			if (!next_arg_available(value) || !IsRepositorySegment(value)) {
+				throw std::invalid_argument("--repo-owner requires a valid GitHub owner name.");
+			}
+			repo_owner = value;
+			std::cout << "Repository owner: " << repo_owner << "\n";
+			any_arg_found = true;
+		}
+		else if (arg == "--base-repo") {
+			std::string value;
+			if (!next_arg_available(value) || !IsRepositorySegment(value)) {
+				throw std::invalid_argument("--base-repo requires a valid repository name.");
+			}
+			base_repo_name = value;
+			std::cout << "Base assets repository: " << base_repo_name << "\n";
 			any_arg_found = true;
 		}
 		else if (arg == "--gui") {
@@ -313,6 +373,9 @@ void HandleArgs(std::vector<std::string> const& arg_list) {
 		else if (arg == "--unsafe") {
 			safe_mode = false;
 			any_arg_found = true;
+		}
+		else {
+			throw std::invalid_argument("Unknown argument: " + arg);
 		}
 	}
 
@@ -327,47 +390,28 @@ void HandleArgs(std::vector<std::string> const& arg_list) {
 
 
 
-void Start(int argc, char** argv) {
+int Start(int argc, char** argv) {
 	// DAILY begins here.
-	// Determine current directory and locate DGRV3-Tools (the toolchain repo).
-	// See process.cpp header for more info about DGRV3-Tools
+// Determine the launch/staging directories and the configured toolchain repo.
 
-	fsys::path const current_dir = fsys::current_path();
-	fsys::path const where = current_dir / "DGRV3-Tools";
-
-	// GitHub credentials for automatic login.
-	// DAILY uses these to clone and push to private/public Daily repositories.
-	// (User must provide their own credentials.)
-
-	// GitHub Username
-	static const std::string gh_username = EncryptString(""); // Provide your own!
-
-	// GitHub Password
-	static const std::string gh_password = EncryptString(""); // Provide your own!
-
-	// GitHub Token
-	static const std::string gh_token = EncryptString(""); // Provide your own!
-
+	// Git authentication is supplied by GitAuth from Shared/Cloud.h credentials.
 	// Tools repository name (and also folder)
-	const std::string tools_repo_name = EncryptString("DGRV3-Tools");
+	const std::string tools_repo_name = Cloud::daily_tools_repo_name;
 
-	// Determine which Daily repositories to use based on private_repo flag:
-	//   • DGRV3-Daily(-Private)
-	//   • DGRV3-Daily-Text(-Private)
-	//   • DGRV3-Daily-Log(-Private)
-	//   • DGRV3-Daily-SPC(-Private)
+// Determine which configured DAILY repository names to use based on the
+// selected private/public naming set.
 
 	// Patches repository name (and also folder)
-	const std::string upload_patches_repo_name = private_repo ? EncryptString("DGRV3-Daily-Private") : EncryptString("DGRV3-Daily");
+	const std::string upload_patches_repo_name = use_private_daily_names ? Cloud::daily_patches_repo_name : Cloud::daily_alt_patches_repo_name;
 
 	// Text repository name (and also folder)
-	const std::string upload_text_repo_name = private_repo ? EncryptString("DGRV3-Daily-Private-Text") : EncryptString("DGRV3-Daily-Text");
+	const std::string upload_text_repo_name = use_private_daily_names ? Cloud::daily_text_repo_name : Cloud::daily_alt_text_repo_name;
 
 	// Log repository name (and also folder)
-	const std::string upload_log_repo_name = private_repo ? EncryptString("DGRV3-Daily-Private-Log") : EncryptString("DGRV3-Daily-Log");
+	const std::string upload_log_repo_name = use_private_daily_names ? Cloud::daily_log_repo_name : Cloud::daily_alt_log_repo_name;
 
 	// SPC repository name (and also folder)
-	const std::string upload_spc_repo_name = private_repo ? EncryptString("DGRV3-Daily-Private-SPC") : EncryptString("DGRV3-Daily-SPC");
+	const std::string upload_spc_repo_name = use_private_daily_names ? Cloud::daily_spc_repo_name : Cloud::daily_alt_spc_repo_name;
 
 	// This is a list of branches that we *don't* want to compile as beta
 	// taken_branches lists branches that DAILY should never treat as beta builds.
@@ -385,37 +429,12 @@ void Start(int argc, char** argv) {
 
 	auto const time_start = std::chrono::system_clock::now();
 
-	bool stop_start = false;
-
-	// Safe mode prevents DAILY from running in a directory containing random files.
-	// This avoids accidental destructive operations.
-
-	std::cout << "Safe mode: " << (safe_mode ? "on" : "off") << std::endl;
-
-	if (safe_mode) {
-		std::uint64_t count = Files::CountFilesInPath(current_dir);
-		std::cout << "Files in directory: " << count << std::endl;
-		if (count > 1) {
-			stop_start = true;
-			if (has_gui) {
-				if (count <= 2) {
-					stop_start = false;
-				}
-			}
-		}
-	}
-
-	if (stop_start) {
-		std::cout << "Refusing to start because of the files inside this folder." << std::endl;
-		return;
-	}
-
 	// Basically login automatically
-	std::string const& tools_repo_url = VGitUtils::CalculateRepoURL(gh_username, gh_token, gh_password, gh_username, tools_repo_name);
-	std::string const& repo_url_upload_patches = VGitUtils::CalculateRepoURL(gh_username, gh_token, gh_password, gh_username, upload_patches_repo_name);
-	std::string const& repo_url_upload_text = VGitUtils::CalculateRepoURL(gh_username, gh_token, gh_password, gh_username, upload_text_repo_name);
-	std::string const& repo_url_upload_log = VGitUtils::CalculateRepoURL(gh_username, gh_token, gh_password, gh_username, upload_log_repo_name);
-	std::string const& repo_url_upload_spc = VGitUtils::CalculateRepoURL(gh_username, gh_token, gh_password, gh_username, upload_spc_repo_name);
+	std::string const tools_repo_url = VGitUtils::GetActualRepoURL(repo_owner, tools_repo_name);
+	std::string const repo_url_upload_patches = VGitUtils::GetActualRepoURL(repo_owner, upload_patches_repo_name);
+	std::string const repo_url_upload_text = VGitUtils::GetActualRepoURL(repo_owner, upload_text_repo_name);
+	std::string const repo_url_upload_log = VGitUtils::GetActualRepoURL(repo_owner, upload_log_repo_name);
+	std::string const repo_url_upload_spc = VGitUtils::GetActualRepoURL(repo_owner, upload_spc_repo_name);
 
 	std::cout << "Selected \"Daily\" repositories: " <<
 		upload_patches_repo_name << " / " << upload_text_repo_name << " / " << upload_log_repo_name << " / " << upload_spc_repo_name << std::endl;
@@ -465,21 +484,59 @@ void Start(int argc, char** argv) {
 	}
 	std::cout << std::endl;
 
-	for (int i = build_platforms.size() - 1; i >= 0; i--) {
-		Platform const p = build_platforms[i];
+	for (std::size_t index = build_platforms.size(); index > 0; --index) {
+		std::size_t const platform_index = index - 1;
+		Platform const p = build_platforms[platform_index];
 		bool const is_unsupported = Distribution::IsUnsupportedPlatform(p);
 		// Remove unsupported platforms (e.g., ones not implemented yet).
 
 		if (is_unsupported) {
 			std::cout << "Removed platform " << Process::GetPlatformName(p) << " as it is not supported." << std::endl;
-			build_platforms.erase(build_platforms.begin() + i);
+			build_platforms.erase(build_platforms.begin() + static_cast<std::ptrdiff_t>(platform_index));
 		}
 	}
 
 	if (build_platforms.size() <= 0) {
 		std::cout << "No supported version(s) found!" << std::endl;
-		return;
+		return EXIT_FAILURE;
 	}
+
+	fsys::path const launch_dir = fsys::current_path();
+	std::error_code executable_error;
+	fsys::path executable = fsys::weakly_canonical(fsys::absolute(argv[0]), executable_error);
+	if (executable_error) executable.clear();
+	if (safe_mode) {
+		bool safe_directory = true;
+		for (auto it = fsys::recursive_directory_iterator(launch_dir); it != fsys::recursive_directory_iterator(); ++it) {
+			if (it->path() == launch_dir / "DAILY-Staging") continue;
+			if (IsManagerOwnedStagingPath(it->path(), launch_dir)) {
+				if (it->is_directory()) it.disable_recursion_pending();
+				continue;
+			}
+			if (it->is_directory() || !IsAllowedDailyRuntimeFile(it->path(), launch_dir, executable)) {
+				safe_directory = false;
+				std::cout << "Unrecognized entry in launch directory: " << it->path() << std::endl;
+				break;
+			}
+		}
+		if (!safe_directory) {
+			std::cerr << "Refusing to start: the launch directory contains files outside the DAILY runtime. "
+				"Run V3DailyManager from a clean working folder or use --unsafe." << std::endl;
+			return EXIT_FAILURE;
+		}
+	}
+	if (repo_owner.empty()) {
+		throw std::runtime_error("Set Cloud::repo_owner in Shared/Cloud.h or pass --repo-owner.");
+	}
+	if (Cloud::github_username.empty() || Cloud::github_token.empty()) {
+		throw std::runtime_error("Set Cloud::github_username and Cloud::github_token in Shared/Cloud.h to access private repositories.");
+	}
+	GitAuth::SetCredentials(Cloud::github_username, Cloud::github_token);
+
+	fsys::path const current_dir = MakeDailyStagingDirectory(launch_dir);
+	fsys::current_path(current_dir);
+	fsys::path const where = current_dir / tools_repo_name;
+	std::cout << "Safe mode: " << (safe_mode ? "on" : "off") << " (isolated staging: " << current_dir << ")" << std::endl;
 
 	std::cout << std::endl;
 	std::cout << "Final build platform(s):" << std::endl;
@@ -488,11 +545,16 @@ void Start(int argc, char** argv) {
 	}
 	std::cout << std::endl;
 
-	// Delete everything inside DGRV3-Tools to ensure a clean environment.
+// Remove the previous tool checkout from the owned staging directory.
 	Files::DeleteEverything(where, current_dir);
 
-	// Clone the main toolchain repository (DGRV3-Tools).
-	Remote::Clone(tools_repo_name, tools_repo_url, current_dir, true, taken_branches);
+// Clone the configured toolchain repository.
+	if (!Remote::Clone(tools_repo_name, tools_repo_url, current_dir, true, taken_branches)) {
+		throw std::runtime_error("Could not clone or prepare the configured toolchain repository.");
+	}
+	if (!Process::ValidatePlatformConfigurations(where, build_platforms)) {
+		throw std::runtime_error("One or more tool configurations do not match the selected platforms.");
+	}
 
 	std::string const build_folder = "LatestAutomaticBuild";
 	fsys::path const mdis = current_dir / "Distribute";
@@ -513,19 +575,19 @@ void Start(int argc, char** argv) {
 		std::cout << std::endl;
 
 		if (!no_text) {
-			// Run TextTools from DGRV3-Tools, config specified in the function?
-			// Just check if the default version is different, I guess?
-			// Ehh, nobody will complain right?
+			// Run TextTools for the default selected platform.
 			Process::RunTextTools(where, current_dir, default_platform);
 		}
 		else {
 			std::cout << "The no-text flag is active, what am I supposed to do?" << std::endl;
-			return;
+			return EXIT_FAILURE;
 		}
 	}
 
-	// Clone DGRV3-Daily(-Private) patches repository.
-	Remote::Clone(upload_patches_repo_name, repo_url_upload_patches, current_dir, false, {});
+// Clone the configured patches repository.
+	if (!Remote::Clone(upload_patches_repo_name, repo_url_upload_patches, current_dir, false, {})) {
+		throw std::runtime_error("Could not clone the Daily patches repository.");
+	}
 
 	// If it doesn't exist, create the "LatestAutomaticBuild" folder
 	if (!fsys::exists(build_fd)) {
@@ -534,21 +596,24 @@ void Start(int argc, char** argv) {
 
 	// Shouldn't this also be done for the graphics and fonts?
 	// AFAIK they use different folders
-	// Collect .ups files from the Distribute folder (from DGRV3).
+// Collect .ups files from the Distribute folder produced by the toolchain.
 	// DAILY compares these against the Daily repository to detect changes.
 
 	std::vector<std::string> modifiedups_vec{};
 	if (fsys::exists(mdis)) {
 		for (auto const& file : fsys::recursive_directory_iterator(mdis)) {
-			if (!file.is_directory() && (file.path().string().find(".ups") != std::string::npos)) {
+			std::string extension = file.path().extension().string();
+			std::transform(extension.begin(), extension.end(), extension.begin(),
+				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			if (file.is_regular_file() && extension == ".ups") {
 				modifiedups_vec.push_back(file.path().string());
 			}
 		}
 	}
 
-	// Check if any .ups files are different between Daily and DGRV3
+// Check if any .ups files differ from the prior DAILY build.
 
-	bool const comparison_good = force_update ? false : Files::CheckDifferent(build_fd, modifiedups_vec);
+	bool const has_changes = force_update ? true : Files::CheckDifferent(build_fd, modifiedups_vec);
 
 	std::stringstream info{};
 	std::uint64_t process_sec_n = 0;
@@ -558,10 +623,10 @@ void Start(int argc, char** argv) {
 
 	// If no differences are found and force_update is false,
 	// DAILY exits early to avoid unnecessary builds.
-	if (comparison_good) {
+	if (!has_changes) {
 		std::cout << "Nothing new, nothing to do." << std::endl;
 		std::cout << "Returning (exiting)" << std::endl;
-		return;
+		return EXIT_SUCCESS;
 	}
 
 	if (!force_update) {
@@ -589,17 +654,23 @@ void Start(int argc, char** argv) {
 
 	if (!no_text) {
 		if (!no_cloud) {
-			// Clone DGRV3-Daily(-Private)-Text
-			Remote::Clone(upload_text_repo_name, repo_url_upload_text, current_dir, false, {});
+			// Clone the configured text repository.
+			if (!Remote::Clone(upload_text_repo_name, repo_url_upload_text, current_dir, false, {})) {
+				throw std::runtime_error("Could not clone the Daily text repository.");
+			}
 		}
 	}
 
 	if (!no_cloud) {
-		// Clone DGRV3-Daily(-Private)-Log
-		Remote::Clone(upload_log_repo_name, repo_url_upload_log, current_dir, false, {});
+		// Clone the configured log repository.
+		if (!Remote::Clone(upload_log_repo_name, repo_url_upload_log, current_dir, false, {})) {
+			throw std::runtime_error("Could not clone the Daily log repository.");
+		}
 
-		// Clone DGRV3-Daily(-Private)-SPC
-		Remote::Clone(upload_spc_repo_name, repo_url_upload_spc, current_dir, false, {});
+		// Clone the configured SPC repository.
+		if (!Remote::Clone(upload_spc_repo_name, repo_url_upload_spc, current_dir, false, {})) {
+			throw std::runtime_error("Could not clone the Daily SPC repository.");
+		}
 	}
 
 	// THIS IS THE PART WHERE IT COMPILES FOR MULTIPLE PLATFORMS
@@ -614,7 +685,9 @@ void Start(int argc, char** argv) {
 	int i = -1;
 	for (auto const& cur_platform : build_platforms) {
 		i++;
-		Distribution::DistributeFiles(cur_platform, build_fd, current_dir, current_dir / "Distribute-GFX", current_dir / "Distribute-Font", where, mdis, find_baked, copy_baked_to, copy_log_to, find_spc, copy_spc_to, find_spc_gfx, find_spc_font);
+		if (!Distribution::DistributeFiles(cur_platform, build_fd, current_dir, current_dir / "Distribute-GFX", current_dir / "Distribute-Font", where, repo_owner, base_repo_name, mdis, find_baked, copy_baked_to, copy_log_to, find_spc, copy_spc_to, find_spc_gfx, find_spc_font)) {
+			throw std::runtime_error("Distribution failed for " + Process::GetPlatformName(cur_platform));
+		}
 		// Avoid saying "All", say each one individually
 		auto pname = Process::GetPlatformName(cur_platform);
 		std::cout << pname << " DONE" << std::endl;
@@ -663,42 +736,37 @@ void Start(int argc, char** argv) {
 
 
 	if (!no_cloud && !specifically_no_upload) {
+		std::vector<std::string> published_repositories;
+		auto publish = [&](std::string const& repository) {
+			try {
+				if (!Remote::UploadToCloud(current_dir, repository, info.str(), repo_owner,
+					upload_patches_repo_name, upload_text_repo_name, upload_log_repo_name)) {
+					throw std::runtime_error("Upload operation returned failure for " + repository);
+				}
+				published_repositories.push_back(repository);
+			}
+			catch (std::exception const& error) {
+				if (published_repositories.empty()) throw;
+				std::string previously_published;
+				for (auto const& item : published_repositories) {
+					if (!previously_published.empty()) previously_published += ", ";
+					previously_published += item;
+				}
+				throw std::runtime_error("Partial publication: failed on " + repository + " after publishing " +
+					previously_published + ". " + error.what());
+			}
+		};
+
 		std::cout << "Uploading patches..." << std::endl;
-		Remote::UploadToCloud(current_dir, upload_patches_repo_name, info.str());
-		// Remove when public Daily alternatives to SPC, Log and Text exist
-		if (private_repo || true) {
-			std::cout << "private_repo || b" << std::endl;
-			if (!no_text) {
-				if (std::filesystem::exists(current_dir / upload_text_repo_name)) {
-					// NOT RANDOMIZED, ONLY BAKED
-					std::cout << "Uploading text..." << std::endl;
-					Remote::UploadToCloud(current_dir, upload_text_repo_name, info.str());
-				}
-				else {
-					std::cout << "Upload text repository does not exist" << std::endl;
-				}
-			}
-			else {
-				std::cout << "no_text" << std::endl;
-			}
-			if (std::filesystem::exists(current_dir / upload_log_repo_name)) {
-				std::cout << "Uploading logs..." << std::endl;
-				Remote::UploadToCloud(current_dir, upload_log_repo_name, info.str());
-			}
-			else {
-				std::cout << "Upload logs repository does not exist" << std::endl;
-			}
-			if (std::filesystem::exists(current_dir / upload_spc_repo_name)) {
-				std::cout << "Uploading SPCs..." << std::endl;
-				Remote::UploadToCloud(current_dir, upload_spc_repo_name, info.str());
-			}
-			else {
-				std::cout << "Upload SPC repository does not exist" << std::endl;
-			}
+		publish(upload_patches_repo_name);
+		if (!no_text) {
+			std::cout << "Uploading text..." << std::endl;
+			publish(upload_text_repo_name);
 		}
-		else {
-			std::cout << "!private_repo" << std::endl;
-		}
+		std::cout << "Uploading logs..." << std::endl;
+		publish(upload_log_repo_name);
+		std::cout << "Uploading SPCs..." << std::endl;
+		publish(upload_spc_repo_name);
 		std::cout << "Uploaded!" << std::endl;
 	}
 	else {
@@ -708,20 +776,20 @@ void Start(int argc, char** argv) {
 	// Write the final GitHub URLs for patches/text/log/SPC into text files.
 	// These are used by external automation or user scripts.
 
-	std::ofstream patches_txt_url("patches_url.txt", std::ios::out | std::ios::app);
-	patches_txt_url << (no_cloud ? "Unavailable" : VGitUtils::GetActualRepoURL(gh_username, upload_patches_repo_name) + "/tags/") << std::endl;
+	std::ofstream patches_txt_url(current_dir / "patches_url.txt", std::ios::out | std::ios::app);
+	patches_txt_url << (no_cloud ? "Unavailable" : VGitUtils::GetActualRepoURL(repo_owner, upload_patches_repo_name) + "/tags/") << std::endl;
 	patches_txt_url.close();
 
-	std::ofstream text_txt_url("text_url.txt", std::ios::out | std::ios::app);
-	text_txt_url << (no_cloud ? "Unavailable" : VGitUtils::GetActualRepoURL(gh_username, upload_text_repo_name) + "/tags/") << std::endl;
+	std::ofstream text_txt_url(current_dir / "text_url.txt", std::ios::out | std::ios::app);
+	text_txt_url << (no_cloud ? "Unavailable" : VGitUtils::GetActualRepoURL(repo_owner, upload_text_repo_name) + "/tags/") << std::endl;
 	text_txt_url.close();
 
-	std::ofstream log_txt_url("log_url.txt", std::ios::out | std::ios::app);
-	log_txt_url << (no_cloud ? "Unavailable" : VGitUtils::GetActualRepoURL(gh_username, upload_log_repo_name) + "/tags/") << std::endl;
+	std::ofstream log_txt_url(current_dir / "log_url.txt", std::ios::out | std::ios::app);
+	log_txt_url << (no_cloud ? "Unavailable" : VGitUtils::GetActualRepoURL(repo_owner, upload_log_repo_name) + "/tags/") << std::endl;
 	log_txt_url.close();
 
-	std::ofstream spc_txt_url("spc_url.txt", std::ios::out | std::ios::app);
-	spc_txt_url << (no_cloud ? "Unavailable" : VGitUtils::GetActualRepoURL(gh_username, upload_spc_repo_name) + "/tags/") << std::endl;
+	std::ofstream spc_txt_url(current_dir / "spc_url.txt", std::ios::out | std::ios::app);
+	spc_txt_url << (no_cloud ? "Unavailable" : VGitUtils::GetActualRepoURL(repo_owner, upload_spc_repo_name) + "/tags/") << std::endl;
 	spc_txt_url.close();
 
 	auto const total_time_end = std::chrono::system_clock::now();
@@ -750,4 +818,5 @@ void Start(int argc, char** argv) {
 	if (fsys::exists(autov3)) {
 		fsys::remove(autov3);
 	}
+	return EXIT_SUCCESS;
 }

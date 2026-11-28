@@ -4,7 +4,7 @@
 // The majority of this code was written between 2020 and 2022
 
 // This tool's purpose is:
-// Inventor extracts graphics/tool archives from the cloned DGRV3-GFX repository.
+// Inventor extracts graphics/tool archives from the configured graphics repository.
 // It mirrors the behavior of CrammedPiranhas (Text Tools) but for image assets.
 // Inventor unpacks main.zip (if FileOnDemand=false), renames the extracted repo,
 // and extracts platform-specific tools (SPCTool, SRDTool, or UAFGJ). It also
@@ -46,11 +46,11 @@ int main(int argc, char* argv[]) {
 	// Switch uses AB-GFX, while PC/Xbox use the standard GFX repo.
 
 	if (Configuration::ConfigMap["UseSwitchConfiguration"]) {
-		repo = EncryptString("DGRV3-AB-GFX");
+		repo = Cloud::gfx_repo_name_switch;
 		Cloud::dl_repo_name = Cloud::dl_repo_name_switch;
 	}
 	else {
-		repo = EncryptString("DGRV3-GFX");
+		repo = Cloud::gfx_repo_name_pc;
 
 		// Xbox|PC
 		if (Configuration::ConfigMap["UseXboxConfiguration"]) {
@@ -79,7 +79,7 @@ int main(int argc, char* argv[]) {
 	std::filesystem::path const dgrv3path = current_dir / repo;
 	std::filesystem::path const where = (dgrv3path / location);
 
-	// Check if the DGRV3-GFX folder exists
+	// Check if the configured graphics repository folder exists.
 	// Ensure the graphics repository has already been cloned by Adventurer.
 	// Inventor only extracts archives; it does not clone the repo itself.
 

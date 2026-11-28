@@ -6,7 +6,8 @@
 // This file's purpose is:
 // Maid.h defines the FileStructure class, the central data model used by all
 // ImageTools components (Inventor, Maid, TennisPro, Detective, compile_pc,
-// compile_console). FileStructure represents a single PNG/TGA asset and tracks:
+// compile_console). FileStructure represents a single asset from a configured
+// graphics repository and tracks:
 //
 //   • Its original repository path (PNG_RepoName)
 //   • Its actual working path after alias/ALT resolution (PNG_ActualName)
@@ -38,8 +39,8 @@
 
 namespace Common {
 	
-	// FileStructure represents a single PNG/TGA asset inside the DGRV3-GFX or
-	// DGRV3-AB-GFX repository. Every stage of the pipeline relies on this structure
+	// FileStructure represents a single PNG/TGA asset inside a configured
+	// graphics repository. Every stage of the pipeline relies on this structure
 	// to track where an image comes from and where it must be inserted.
 	class FileStructure {
 	public:

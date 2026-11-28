@@ -29,16 +29,9 @@ The code describes the system as a CI/CD-style pipeline for Danganronpa V3 moddi
 
 # ⚠️ EXTREMELY IMPORTANT WARNING
 
-## V3DailyManager is potentially destructive.
+## Safe mode refuses dirty launch folders.
 
-V3DailyManager contains two cleanup functions:
-
-- `DeleteEverything()`
-- `DeleteEverything2()`
-
-These are **not ordinary cleanup utilities**.
-
-They can recursively delete essentially everything in the working directory except for specific whitelisted executables, DLLs, source files, and selected repository paths.
+By default, V3DailyManager refuses to start when the launch folder contains an unrelated file or directory. Its build work runs in a dedicated `DAILY-Staging` directory, and cleanup is limited to managed paths inside that staging directory.
 
 The intended operating environment is therefore:
 
@@ -52,19 +45,19 @@ or:
 a directory containing only the V3DailyManager executables
 ```
 
-Safe mode exists specifically to prevent DAILY from starting in a directory containing unrelated files.
+This also applies when the executable is placed in Downloads: if that folder contains other files or directories, safe mode refuses to start. Move the executable bundle to an empty folder or use `--unsafe` if you deliberately want to bypass the launch-folder check.
 
-The `--unsafe` argument disables that protection.
+`--unsafe` bypasses only the launch-folder check. It does not expand cleanup beyond DAILY's staging paths.
 
-### DO NOT run:
+### Do not run:
 
 ```text
 V3DailyManager.exe --unsafe
 ```
 
-inside a directory containing files you care about unless you have explicitly verified what will be deleted.
+unless you want to bypass the launch-folder check. Existing unrelated files are not used as DAILY's staging area.
 
-The source code itself repeatedly warns that these operations are dangerous.
+The tool leaves its staging output in `DAILY-Staging` so it can be inspected after a run.
 
 ---
 
@@ -367,13 +360,13 @@ and exits.
 
 ## `--no-cloud`
 
-Disables the GitHub upload stage.
+Disables the GitHub upload stage only.
 
 ```text
 --no-cloud
 ```
 
-The local build/distribution process can therefore be performed without committing or pushing the Daily repositories.
+DAILY can build and distribute locally without pushing the Daily repositories. It still performs Git clones, and beta preparation can create local merge commits, so `--no-cloud` is not an offline mode. Access to each required private repository is still needed.
 
 When cloud upload is disabled, generated URL files report the repositories as unavailable rather than providing repository URLs. 
 
@@ -383,9 +376,9 @@ When cloud upload is disabled, generated URL files report the repositories as un
 
 ## `--public`
 
-Switches DAILY from the private repository set to the public repository set.
+Selects the standard Daily repository names without the `-Private` suffix. This historical option name does not mean those GitHub repositories are public.
 
-Without `--public`, the code selects the private repository names.
+Without `--public`, the code selects the names with the `-Private` suffix. Both name sets may currently refer to private repositories.
 
 ### Private mode
 
@@ -405,7 +398,7 @@ DGRV3-Daily-Log
 DGRV3-Daily-SPC
 ```
 
-The selection is made centrally when the build begins. 
+The selection is made centrally when the build begins. GitHub visibility and permissions are controlled by GitHub, not by this flag.
 
 ---
 
@@ -420,6 +413,8 @@ V3DailyManager supports independent configuration overrides for each external to
 ```
 
 Selects a specific TextTools configuration.
+
+The same override is applied to every selected platform. DAILY checks `UseSwitchConfiguration` and `UseXboxConfiguration` before running the pipeline and stops if the selected configuration does not match any platform. For a PC and Xbox build, use the platform defaults or run the platforms separately with their matching configurations. For example, `TextInjectorRelease` is PC configuration, while `TextInjectorReleaseForXbox` is Xbox configuration.
 
 ---
 
@@ -441,12 +436,21 @@ Selects a specific ImageTools configuration.
 
 Selects a specific FontTools configuration.
 
+## Repository selection
+
+```text
+--repo-owner <owner>
+--base-repo <name>
+```
+
+`--repo-owner` selects the GitHub owner for repository URLs. `--base-repo` selects the source repository containing the original SPC assets FontTools updates. Defaults are read from `Cloud::repo_owner` and `Cloud::daily_base_repo_name` in `Shared/Cloud.h`.
+
 The following argument is consumed as the configuration name/value as long as it is not another `--` argument.
 
 For example:
 
 ```text
-V3DailyManager.exe --text-config ForDaily
+V3DailyManager.exe --text-config TextInjectorRelease
 ```
 
 The important architectural detail is that these configurations come from **DGRV3-Tools' configuration folders**, not from inside the individual `TextTools`, `ImageTools`, or `FontTools` directories.
@@ -467,17 +471,7 @@ Enables GUI-related behavior.
 
 One important interaction is with safe mode.
 
-Normally, safe mode stops execution when more than one file is present in the working directory.
-
-GUI mode allows a slightly more permissive case:
-
-```text
-count <= 2
-```
-
-instead of the normal threshold.
-
-This is a special-case compatibility behavior rather than a general safety bypass. 
+GUI mode uses the same safe-mode launch-folder check as the command-line program.
 
 ---
 
@@ -485,19 +479,13 @@ This is a special-case compatibility behavior rather than a general safety bypas
 
 ## `--unsafe`
 
-Disables safe mode.
+Bypasses the launch-folder safe-mode check.
 
 ```text
 --unsafe
 ```
 
-This allows DAILY to proceed even when the working directory contains files that would normally cause the safety check to abort.
-
-It does **not** make the cleanup functions safer.
-
-It does the opposite:
-
-> It removes the guard that normally prevents destructive cleanup from occurring in a dirty directory.
+DAILY still builds inside its dedicated staging directory and only cleans managed paths there.
 
 Use this option only when the contents of the working directory have been explicitly verified.
 
@@ -710,27 +698,11 @@ Contains SPC output.
 
 # 🔐 GITHUB AUTHENTICATION
 
-The current source expects GitHub credentials to be supplied by the build environment/source configuration.
+DAILY builds clean HTTPS URLs from the configured repository owner and name. Set `Cloud::github_username` and `Cloud::github_token` in `Shared/Cloud.h`; the token is passed to Git for that process and is not put in a repository URL or printed in the log. Git Credential Manager and GitHub CLI are not required.
 
-The code contains placeholders for:
+Every repository used by DAILY requires the configured credentials, including those selected by `--public` (that flag selects the historical repository-name set, not repository visibility). The token must have permission to read all selected repositories and write to repositories receiving uploads. `--no-cloud` skips pushes but still clones repositories and can prepare local beta merges.
 
-```text
-GitHub username
-GitHub password
-GitHub token
-```
-
-These are passed through VGit/VGitUtils to construct repository URLs.
-
-The actual repository URL is calculated rather than hard-coded as a plain public URL.
-
-This allows the same code to operate against different repository visibility configurations. 
-
-### Developer warning
-
-Credentials should never be committed in plaintext.
-
-The current source uses an `EncryptString()` mechanism around the credential strings, but this should not be interpreted as a replacement for proper secret management.
+Use `--repo-owner <owner>` to override the GitHub owner and `--base-repo <name>` to override the repository containing the original SPC assets used by FontTools.
 
 ---
 
@@ -2033,7 +2005,7 @@ This is necessary because extracted tool executables may otherwise lack execute 
 A large portion of the program relies on global build-state variables such as:
 
 ```text
-private_repo
+use_private_daily_names
 build_platforms
 no_text
 no_gfx
@@ -2325,7 +2297,7 @@ and:
 
 can isolate the other pipelines.
 
-`--no-cloud` is useful when debugging local distribution without introducing GitHub state changes.
+`--no-cloud` avoids pushes while debugging local distribution. DAILY still needs network access and read permission for the repositories used by that build; beta preparation can create local merge commits in staging.
 
 For filesystem problems, inspect:
 

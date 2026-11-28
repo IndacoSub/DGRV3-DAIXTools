@@ -39,15 +39,12 @@ Monotaro is responsible for preparing the **DGRV3‑Font** repository before any
 It performs:
 
 ### 1. **Authentication**
-Constructs authenticated GitHub URLs using:
-- username  
-- token  
-- password (deprecated, but still supported in code)
+Repository owner, repository name, GitHub username, and personal access token are configured in `Shared/Cloud.h`. `GitAuth` supplies credentials to Git for the process without adding them to the clone URL. Git Credential Manager and GitHub CLI are not required.
 
-### 2. **Cloning the main branch**
+### 2. **Cloning the default branch**
 Equivalent to:
 
-git clone --recursive https://TOKEN@github.com/USER/DGRV3-Font
+git clone --recursive https://github.com/OWNER/REPOSITORY
 
 
 ### 3. **Enumerating all remote branches**
@@ -57,7 +54,7 @@ git branch -r > branches.txt
 Then parses the file to determine which branches exist.
 
 ### 4. **Filtering out unwanted branches**
-Branches listed in `taken_branches` (e.g., `main`, `HEAD`) are ignored.
+The default branch is detected from the remote; both `main` and `master` are excluded from beta branches.
 
 ### 5. **Cloning or merging beta branches**
 If `--beta` is enabled (default):

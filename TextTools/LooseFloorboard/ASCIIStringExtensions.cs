@@ -1,3 +1,10 @@
+// Team DAIX, 2026
+// LOOSEFLOORBOARD — ASCII FOLDING EXTENSIONS
+//
+// This file provides the StringExtensions.FoldToASCII extension used to map
+// supported Unicode letters and symbols to ASCII equivalents. The attribution
+// and license notices below describe the source and terms of the conversion table.
+
 // IMPORTANT     
 using System;
 using System.Collections.Generic;

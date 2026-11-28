@@ -80,8 +80,8 @@ int main(int argc, char* argv[]) {
 		LOG("Crossbow Part2", HERE, "Crossbow");
 	}
 
-	std::string const repo = EncryptString("DGRV3");
-	std::string const repo_en = EncryptString("DGRV3_EN");
+	std::string const repo = Cloud::text_repo_name;
+	std::string const repo_en = Cloud::text_repo_en_name;
 
 	std::filesystem::path const current_dir = std::filesystem::current_path();
 	std::filesystem::path const dist = current_dir / EncryptString("ModifiedFiles");

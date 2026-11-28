@@ -51,7 +51,7 @@ int main(int argc, char* argv[]) {
 
 	setlocale(LC_ALL, "it_IT.UTF-8");
 
-	const std::string repo = EncryptString("DGRV3");
+	const std::string repo = Cloud::text_repo_name;
 
 	std::filesystem::path const current_dir = std::filesystem::current_path();
 	std::filesystem::path const dgrv3path = current_dir / repo;

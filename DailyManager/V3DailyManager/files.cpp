@@ -1,4 +1,4 @@
-// Te// Team DAIX, 2026
+// Team DAIX, 2026
 // V3DAILYMANAGER — FILE OPERATIONS
 //
 // The majority of this code was written between 2020 and 2022
@@ -15,26 +15,12 @@
 //   • Deleting specific Daily artifacts (UPS normals, Raw folders, etc.)
 //   • Counting files for safe‑mode checks
 //
-// *** EXTREMELY IMPORTANT WARNING ***
+// *** DELETION WARNING ***
 //
-// This file contains two functions — DeleteEverything() and DeleteEverything2() —
-// which are **high‑risk destructive operations**. They will delete **EVERY FILE
-// AND FOLDER THEY FIND**, except for a small whitelist of executables and source
-// files.
-//
-// These functions MUST ONLY be executed inside:
-//     • an EMPTY folder,
-//     • OR a folder containing ONLY the DAILY executables,
-//     • unless the user explicitly provides the --unsafe flag.
-//
-// Running DAILY in a non‑empty directory WITHOUT --unsafe is safe (safe‑mode
-// prevents execution).
-//
-// Running DAILY in a non‑empty directory WITH --unsafe WILL DELETE FILES.
-//
-// These functions are intentionally dangerous because DAILY must guarantee a
-// clean environment before cloning toolchains and generating builds. Use with
-// extreme caution.
+// DeleteEverything() and DeleteEverything2() validate DAILY's staging marker;
+// DeleteFolder(), DeleteDaily(), and DeleteUPSNormals() operate on paths passed
+// by their callers. V3DailyManager.cpp separately rejects normal startup in a
+// non-empty launch folder. Keep both safeguards in mind.
 
 
 #include "files.h"
@@ -44,6 +30,8 @@
 #include <iostream>
 #include <algorithm>
 #include <cctype>
+#include <stdexcept>
+#include <functional>
 
 #ifdef _WIN32
 #include <Windows.h>
@@ -92,28 +80,42 @@ namespace Files {
 			return {};
 		}
 
-		std::vector<std::string> ret{};
+		std::array<std::string, 15> rows{};
 		std::string temp{};
 		std::ifstream percentage_in(percentage_file, std::ios::in);
-		std::uint64_t cont = 0;
+		if (!percentage_in) {
+			std::cout << "Couldn't open percentage file!" << std::endl;
+			return {};
+		}
+		std::size_t cont = 0;
 		while (std::getline(percentage_in, temp)) {
-			if (!temp.empty()) {
-				std::string const str = possible_folders[cont] + ": " + temp + "%";
-				ret.push_back(str);
-			}
-			cont++;
-			if (cont >= possible_folders.size()) {
-				break;
-			}
+			if (cont >= rows.size()) return {};
+			if (!temp.empty() && temp.back() == '\r') temp.pop_back();
+			auto const first = temp.find_first_not_of(" \t\r\n");
+			temp = first == std::string::npos ? std::string{} : temp.substr(first, temp.find_last_not_of(" \t\r\n") - first + 1);
+			rows[cont++] = temp;
 		}
 		percentage_in.close();
+		if (percentage_in.bad() || cont != rows.size()) {
+			std::cout << "Percentage file has " << cont << " rows; expected " << rows.size() << "." << std::endl;
+			return {};
+		}
 
 		std::cout << "Loaded percentage file" << std::endl;
 
-		// Invert Prologue with ainori
-		temp = ret[0];
-		ret[0] = ret[11];
-		ret[11] = temp;
+		// Preserve the historical Prologue/Extra Mode swap without shifting labels
+		// when one of the report rows is blank.
+		std::swap(rows[0], rows[11]);
+		std::vector<std::string> ret;
+		ret.reserve(rows.size());
+		for (std::size_t index = 0; index < rows.size(); ++index) {
+			if (rows[index].empty()) {
+				ret.push_back(possible_folders[index] + ": N/A");
+			}
+			else {
+				ret.push_back(possible_folders[index] + ": " + rows[index] + "%");
+			}
+		}
 
 		return ret;
 	}
@@ -146,7 +148,7 @@ namespace Files {
 		f2.seekg(0, std::ifstream::beg);
 		return std::equal(std::istreambuf_iterator<char>(f1.rdbuf()),
 			std::istreambuf_iterator<char>(),
-			std::istreambuf_iterator<char>(f2.rdbuf()));
+			std::istreambuf_iterator<char>(f2.rdbuf())) ? 0 : 1;
 	}
 
 	// IsInternallySame()
@@ -179,19 +181,17 @@ namespace Files {
 	//
 	// DAILY uses this for copying Baked text files and other build artifacts.
 
-	void CopyRecursive(const fsys::path& src, const fsys::path& target) noexcept {
+	void CopyRecursive(const fsys::path& src, const fsys::path& target) {
 
 		std::cout << "Copying Baked..." << std::endl;
-		try
-		{
-			fsys::create_directories(src);
-			fsys::create_directories(target);
-			fsys::copy(src, target, fsys::copy_options::overwrite_existing | fsys::copy_options::recursive);
+		if (!fsys::is_directory(src)) {
+			throw fsys::filesystem_error("Copy source is not a directory", src, std::make_error_code(std::errc::not_a_directory));
 		}
-		catch (std::exception& e)
-		{
-			std::cout << e.what() << std::endl;
+		if (fsys::exists(target) && !fsys::is_directory(target)) {
+			throw fsys::filesystem_error("Copy destination is not a directory", target, std::make_error_code(std::errc::not_a_directory));
 		}
+		fsys::create_directories(target);
+		fsys::copy(src, target, fsys::copy_options::overwrite_existing | fsys::copy_options::recursive);
 		std::cout << "Done copying." << std::endl;
 	}
 
@@ -212,95 +212,54 @@ namespace Files {
 		const fsys::path& src,
 		const fsys::path& target,
 		std::string const& filetype,
-		bool recursive) noexcept
+		bool recursive)
 	{
-		std::vector<std::string> list{};
-
-		fsys::create_directories(src);
+		(void)cur;
+		if (!fsys::is_directory(src)) {
+			throw fsys::filesystem_error("Copy source is not a directory", src, std::make_error_code(std::errc::not_a_directory));
+		}
+		if (fsys::exists(target) && !fsys::is_directory(target)) {
+			throw fsys::filesystem_error("Copy destination is not a directory", target, std::make_error_code(std::errc::not_a_directory));
+		}
 		fsys::create_directories(target);
 
 		auto uppercase_ext = filetype;
 		std::transform(uppercase_ext.begin(), uppercase_ext.end(), uppercase_ext.begin(),
 			[](char s) { return std::toupper(static_cast<unsigned char>(s)); });
 
+		auto copy_one = [&](fsys::directory_entry const& entry) {
+			std::string extension = entry.path().extension().string();
+			std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+			if (extension != uppercase_ext) return;
+			fsys::path const relative = fsys::relative(entry.path(), src);
+			fsys::path const destination = target / relative;
+			fsys::create_directories(destination.parent_path());
+			fsys::copy_file(entry.path(), destination, fsys::copy_options::overwrite_existing);
+			if (!fsys::is_regular_file(destination)) {
+				throw fsys::filesystem_error("Copy did not produce a file", entry.path(), destination, std::make_error_code(std::errc::io_error));
+			}
+		};
+
+		std::size_t copied = 0;
 		if (recursive) {
-			for (auto const& it : fsys::recursive_directory_iterator(src)) {
-				if (it.path().extension() == filetype || it.path().extension() == uppercase_ext) {
-					list.push_back(it.path().string());
+			for (auto const& entry : fsys::recursive_directory_iterator(src)) {
+				if (entry.is_regular_file()) {
+					std::string extension = entry.path().extension().string();
+					std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+					if (extension == uppercase_ext) { copy_one(entry); ++copied; }
 				}
 			}
 		}
 		else {
-			for (auto const& it : fsys::directory_iterator(src)) {
-				if (it.path().extension() == filetype || it.path().extension() == uppercase_ext) {
-					list.push_back(it.path().string());
+			for (auto const& entry : fsys::directory_iterator(src)) {
+				if (entry.is_regular_file()) {
+					std::string extension = entry.path().extension().string();
+					std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+					if (extension == uppercase_ext) { copy_one(entry); ++copied; }
 				}
 			}
 		}
-
-		for (auto const& file : list) {
-			fsys::path const p(file);
-
-			std::string name = "DefaultEmptyName";
-			if (p.parent_path().filename() == cur.filename()) {
-				// Same as before: just the filename
-				name = p.filename().string();
-			}
-			else {
-				// Get relative path from cur
-				fsys::path rel = fsys::relative(p, cur);
-
-				// Drop the first component (e.g., "ModifiedFiles")
-				fsys::path trimmed;
-				bool first = true;
-				for (auto& part : rel) {
-					if (first) { first = false; continue; }
-					trimmed /= part;
-				}
-				name = trimmed.string();
-			}
-
-			std::cout << "Name for " << file << ": " << name << std::endl;
-
-			std::string const newsrc = file;
-			std::string const newdst = (target / name).string();
-
-			if (!fsys::exists((target / name).parent_path())) {
-				try {
-					fsys::create_directories((target / name).parent_path());
-				}
-				catch (fsys::filesystem_error const& ec) {
-					std::cout << "Attempt at creating folder(s) failed: " << ec.what() << std::endl;
-				}
-			}
-
-			std::cout << "Copying " << newsrc << " to " << newdst << std::endl;
-			try {
-				fsys::copy(newsrc, newdst,
-					fsys::copy_options::overwrite_existing |
-					fsys::copy_options::recursive);
-
-				if (!std::filesystem::exists(newdst)) {
-					std::cout << "Something went wrong went copying, file does not actually exist" << std::endl;
-				}
-			}
-			catch (fsys::filesystem_error const& ec) {
-				std::cout << "Error while copying: " << ec.what() << std::endl;
-				if (!fsys::exists(newsrc)) {
-					std::cout << "newsrc's fault" << std::endl;
-				}
-				if (!fsys::exists(newdst)) {
-					std::cout << "newdst's fault" << std::endl;
-				}
-			}
-		}
-
-		if (list.empty()) {
-			std::cout << "CopyFilesWithFilter: list empty (" << filetype << "): " << target.string() << std::endl;
-		}
-		else {
-			std::cout << "CopyFilesWithFilter: ok" << std::endl;
-		}
+		std::cout << "CopyFilesWithFilter copied " << copied << " " << filetype << " file(s) to " << target << std::endl;
 	}
 
 	// AppendFolder()
@@ -309,41 +268,12 @@ namespace Files {
 	// DAILY uses this when preparing the "Raw" folder inside LatestAutomaticBuild.
 
 	fsys::path AppendFolder(fsys::path const& mypath, std::string const& str) {
-
-		try {
-			fsys::path temp = mypath;
-			std::vector<fsys::path> paths{};
-			bool ok = false;
-			while (!ok) {
-
-				paths.push_back(temp);
-				temp = temp.parent_path();
-
-				ok |= temp.parent_path().empty();
-				ok |= !Common::StringContains(temp.parent_path().string(), "V3DailyManager");
-			}
-			for (int i = paths.size() - 1; i >= 0; i--) {
-				fsys::path const it_path = paths[i];
-				if (!fsys::exists(it_path)) {
-					fsys::create_directory(it_path);
-				}
-			}
+		fsys::path const ret = mypath / str;
+		if (fsys::exists(ret) && !fsys::is_directory(ret)) {
+			throw fsys::filesystem_error("Path component is not a directory", ret, std::make_error_code(std::errc::not_a_directory));
 		}
-		catch (std::exception& e) {
-			std::cout << e.what() << std::endl;
-		}
-
-		try {
-			fsys::path ret = mypath / str;
-			if (!fsys::exists(ret)) {
-				fsys::create_directory(ret);
-			}
-			return ret;
-		}
-		catch (std::exception& e) {
-			std::cout << e.what() << std::endl;
-			return mypath;
-		}
+		fsys::create_directories(ret);
+		return ret;
 	}
 
 	// DeleteFolder()
@@ -375,39 +305,35 @@ namespace Files {
 	//   false → all files identical (no build needed)
 
 	bool CheckDifferent(fsys::path const& build_fd, std::vector<std::string> const& files_vec) {
-
-		bool new_exists = true;
-		bool are_std_different = false;
-		bool are_internally_different = false;
-		bool comparison_good = false;
-
-		// where_to_find becomes Daily's "Raw" inside LatestAutomaticBuild
-		// NOTE: the "Raw" folder, despite the name, contains .UPS files
-		fsys::path where_to_find = build_fd;
-		where_to_find = Files::AppendFolder(where_to_find, "Raw");
-
-		// Iterate through the second parameter (containing filenames, not paths)
+		bool has_changes = false;
+		fsys::path const raw_dir = build_fd / "Raw";
 		for (auto const& file : files_vec) {
-
-			// Basically newf = Raw + file
-			std::string const newf = (where_to_find / fsys::path(file).filename()).string();
-
-			// Does the file (newf) exist?
-			new_exists &= fsys::exists(newf);
-
-			// Are they the same?
-			are_std_different = Files::IsSTDEqualSame(file, newf) == false;
-			are_internally_different = !Files::IsInternallySame(file, newf);
-
-			// Even if just one file is different, then this is always going to be true (intentionally)
-			comparison_good |= !new_exists || (are_std_different || are_internally_different);
-
-			// Overwrite the file anyway
-			fsys::copy_file(file, newf, fsys::copy_options::overwrite_existing);
+			fsys::path const source(file);
+			fsys::path relative;
+			bool after_distribute = false;
+			for (auto const& component : source) {
+				if (!after_distribute) {
+					after_distribute = component == "Distribute";
+					continue;
+				}
+				relative /= component;
+			}
+			if (relative.empty()) relative = source.filename();
+			fsys::path const previous = raw_dir / relative;
+			if (!fsys::is_regular_file(previous)) {
+				has_changes = true;
+				continue;
+			}
+			int const comparison = IsSTDEqualSame(source.string(), previous.string());
+			if (comparison == -1) {
+				throw fsys::filesystem_error("Could not read files during incremental comparison", source, previous,
+					std::make_error_code(std::errc::io_error));
+			}
+			has_changes |= comparison != 0;
 		}
-
-		// Return "was there any different file?"
-		return comparison_good;
+		// This comparison is intentionally read-only. Raw snapshots are only written
+		// after a successful build if incremental mode is enabled in a future change.
+		return has_changes;
 	}
 
 	// DeleteDaily()
@@ -416,9 +342,9 @@ namespace Files {
 	// Used when DAILY needs to reset a repository before cloning.
 
 	void DeleteDaily(std::string const repo_name) {
-
-		std::string const command = "rmdir /s /q \"" + repo_name + "\"";
-		Common::executeBatch(command.c_str());
+		std::error_code ec;
+		fsys::remove_all(fsys::path(repo_name), ec);
+		if (ec) throw fsys::filesystem_error("Could not remove DAILY repository", repo_name, ec);
 	}
 
 	// CountFilesInPath()
@@ -440,227 +366,65 @@ namespace Files {
 		return count;
 	}
 
-	// DeleteEverything()
-	// !!! DANGEROUS FUNCTION — READ CAREFULLY !!!
-	//
-	// This is the legacy cleanup function used by DAILY.
-	//
-	// It deletes **EVERY FILE AND FOLDER** in the working directory EXCEPT:
-	//   • DAILY executables (V3DailyManager, ups, unpackers)
-	//   • autov3.txt
-	//   • source files (.h/.cpp/.vcxproj/.sln/.filters/.user)
-	//
-	// EVERYTHING ELSE WILL BE DELETED.
-	//
-	// This function MUST ONLY be run inside:
-	//   • an empty folder,
-	//   • OR a folder containing ONLY the DAILY executables.
-	//
-	// Running DAILY without --unsafe prevents this function from running in
-	// non‑empty folders.
-	//
-	// Running DAILY with --unsafe WILL DELETE FILES. Use with extreme caution.
-
+	// Removes only the toolchain checkout directly under DAILY's owned staging dir.
 	void DeleteEverything(fsys::path const& where, fsys::path const& current_dir) {
-
-		std::vector<std::string> delete_vec{};
-
-		if (fsys::exists(where)) {
-			std::string const command = EncryptString("rmdir /s /q ") + where.string();
-			system(command.c_str());
+		if (!fsys::is_regular_file(current_dir / ".v3daily-staging-owner") ||
+			where.lexically_normal().parent_path() != current_dir.lexically_normal() || where.filename() != Cloud::daily_tools_repo_name) {
+			throw std::invalid_argument("Refusing to remove a path outside DAILY staging: " + where.string());
 		}
-		std::cout << "Removed old folder!" << std::endl;
-
-		for (auto const& file : fsys::recursive_directory_iterator(current_dir)) {
-			std::string const file_str = file.path().filename().string();
-			std::string const file_ext = file.path().extension().string();
-#ifdef _WIN32
-			std::string const exe_ext = ".exe";
-#else
-			std::string const exe_ext = "";
-#endif
-			if (file_str != "7za" + exe_ext &&
-				file_str != "V3DailyManager" + exe_ext &&
-				file_str != "_V3DailyManager" + exe_ext &&
-				file_str != "ups" + exe_ext &&
-				file_str != "V3ImageUnpacker" + exe_ext &&
-				file_str != "V3FontUnpacker" + exe_ext &&
-				file_str != "V3DMGUI.exe" &&
-				file_str != "D3DCompiler_47_cor3.dll" &&
-				file_str != "PenImc_cor3.dll" &&
-				file_str != "PresentationNative_cor3.dll" &&
-				file_str != "vcruntime140_cor3.dll" &&
-				file_str != "wpfgfx_cor3.dll" &&
-				file_str != "autov3.txt"
-				&&
-				file_ext != ".h" &&
-				file_ext != ".cpp" &&
-				file_ext != ".vcxproj" &&
-				file_ext != ".sln" &&
-				file_ext != ".user" &&
-				file_ext != ".filters"
-				) {
-				delete_vec.push_back(file.path().string());
-			}
+		std::error_code status_error;
+		if (fsys::is_symlink(fsys::symlink_status(where, status_error))) {
+			throw std::invalid_argument("Refusing to remove a symlink as the DAILY toolchain checkout: " + where.string());
 		}
-
-		for (auto const& file : delete_vec) {
-			if (fsys::is_directory(file)) {
-#ifdef _WIN32
-				std::string const command = "rmdir /s /q \"" + file + "\"";
-#else
-				std::string const command = "rm -r \"" + file + "\"";
-#endif
-				system(command.c_str());
-			}
-			else {
-#ifdef _WIN32
-				DeleteFileA(file.c_str());
-#else
-				fsys::remove(file);
-#endif
-			}
+		if (status_error && status_error != std::errc::no_such_file_or_directory) {
+			throw fsys::filesystem_error("Could not inspect DAILY toolchain checkout", where, status_error);
 		}
-	}
-
-	// shouldDelete()
-	// Determines whether a file/folder should be deleted.
-	//
-	// Whitelist includes:
-	//   • DAILY executables
-	//   • unpackers
-	//   • autov3.txt
-	//   • source code (.h/.cpp/etc)
-	//   • anything inside DGRV3-Tools or DGRV3-Daily
-	//
-	// Everything else is considered safe to delete.
-	// This function is !!DANGEROUS!! as it deletes ANYTHING IT FINDS with exceptions
-
-	bool shouldDelete(const fsys::path& p) {
-
-#ifdef _WIN32
-		static const std::string exe_ext = ".exe";
-#else
-		static const std::string exe_ext = "";
-#endif
-
-		static const std::unordered_set<std::string> protectedNames = {
-			"7za" + exe_ext, "V3DailyManager" + exe_ext, "_V3DailyManager" + exe_ext, "ups" + exe_ext,
-			"V3ImageUnpacker" + exe_ext, "V3FontUnpacker" + exe_ext, "V3DMGUI" + exe_ext,
-			"D3DCompiler_47_cor3.dll", "PenImc_cor3.dll", "PresentationNative_cor3.dll",
-			"vcruntime140_cor3.dll", "wpfgfx_cor3.dll", "autov3.txt"
-		};
-
-		static const std::unordered_set<std::string> protectedExts = {
-			".h", ".cpp", ".vcxproj", ".sln", ".user", ".filters"
-		};
-
-		std::string name = p.filename().string();
-		std::string ext = p.extension().string();
-		std::string pathStr = p.string();
-
-		// Whitelist check
-		if (protectedNames.count(name) || protectedExts.count(ext))
-			return false;
-
-		// Path-based exclusions
-		if (pathStr.contains("DGRV3-Tools") || pathStr.contains("DGRV3-Daily"))
-			return false;
-
-		return true;
-}
-
-	// deletePath()
-	// Wrapper around remove_all() with error reporting.
-
-	void deletePath(const fsys::path& p) {
 		std::error_code ec;
-		fsys::remove_all(p, ec);
-		if (ec) {
-			std::cerr << "Failed to delete: " << p << " (" << ec.message() << ")\n";
-		}
-		else {
-			std::cout << "Deleted: " << p << "\n";
-		}
+		fsys::remove_all(where, ec);
+		if (ec) throw fsys::filesystem_error("Could not remove DAILY toolchain checkout", where, ec);
+		std::cout << "Removed previous DAILY toolchain checkout." << std::endl;
 	}
 
-	// DeleteEverything2()
-	// !!! EXTREMELY DANGEROUS FUNCTION — READ CAREFULLY !!!
-	//
-	// This is the newer cleanup function. It is MORE explicit, but JUST AS
-	// destructive as DeleteEverything().
-	//
-	// It deletes:
-	//   • ALL files and folders not in the whitelist (executables, source files)
-	//   • ALL Daily artifacts (Baked, DGRV3, EXTRACTED_FILES, logs, etc.)
-	//   • ANYTHING that shouldDelete() considers safe to delete
-	//
-	// In practice, this function will delete **NEARLY EVERYTHING** in the working
-	// directory.
-	//
-	// This function MUST ONLY be run inside:
-	//   • an empty folder,
-	//   • OR a folder containing ONLY the DAILY executables,
-	//   • unless the user explicitly provides --unsafe.
-	//
-	// Running DAILY without --unsafe prevents accidental destruction.
-	// Running DAILY with --unsafe WILL DELETE FILES. Use with extreme caution.
-
+	// Removes previously generated DAILY outputs from the owned staging directory.
 	void DeleteEverything2(const fsys::path& current_dir) {
-		std::vector<fsys::path> delete_vec;
-
-		// 1. Collect files/folders to delete based on whitelist rules
-		for (auto const& file : fsys::recursive_directory_iterator(current_dir)) {
-			if (shouldDelete(file.path())) {
-				delete_vec.push_back(file.path());
-			}
+		if (!fsys::is_regular_file(current_dir / ".v3daily-staging-owner")) {
+			throw std::invalid_argument("Refusing to clean a directory not owned by DAILY staging: " + current_dir.string());
 		}
-
-		// 2. Add explicit targets for deletion
-		static const std::vector<std::string> explicitTargets = {
-			"Baked",
-			"DGRV3",
-			"DGRV3_EN",
-			"EXTRACTED_FILES",
-			"REPACKED_FILES",
-			"stx_folder",
-			"wrd_folder",
-			"arrow_report.txt",
-			"charcount_res.txt",
-			"conflicts.txt",
-			"detailed_charcount_rex.txt",
-			"different_hashes.txt",
-			"different_lines.txt",
-			"different_part2.txt",
-			"dolog.txt",
-			"eh_report.txt",
-			"file_copied.txt",
-			"file_copied.txt",
-			"fonttools_log.txt",
-			"imagetools_log.txt",
-			"list_changed.txt",
-			"percentage_res.txt",
-			"randomizer_report.txt",
-			"sha_diff.txt",
-			"texttols_log.txt",
-			"var_replace_map.txt",
-			"variablechecker.txt",
-			"variablechecker_short.txt",
-			"words_counted.txt",
-			"classdatabase_license.txt",
+		std::vector<std::string> managedTargets = {
+			"Baked", Cloud::text_repo_name, Cloud::text_repo_en_name, "EXTRACTED_FILES", "REPACKED_FILES", "stx_folder", "wrd_folder",
+			"arrow_report.txt", "charcount_res.txt", "conflicts.txt", "detailed_charcount_rex.txt",
+			"different_hashes.txt", "different_lines.txt", "different_part2.txt", "dolog.txt", "eh_report.txt",
+			"file_copied.txt", "fonttools_log.txt", "imagetools_log.txt", "list_changed.txt", "percentage_res.txt",
+			"randomizer_report.txt", "sha_diff.txt", "texttols_log.txt", "var_replace_map.txt", "variablechecker.txt",
+			"variablechecker_short.txt", "words_counted.txt", "classdatabase_license.txt", "vgit_failed.txt", "ropeway_failed.txt",
+			"branches.txt", "Distribute", "Distribute-GFX",
+			"Distribute-Font", "Distribute-PC", "Distribute-Switch", "Distribute-Xbox", "ModifiedFiles", "ModifiedFiles-GFX",
+			"ModifiedFiles-Font", "ModifiedFiles-PC", "ModifiedFiles-Switch", "ModifiedFiles-Xbox",
+			Cloud::gfx_repo_name_pc, Cloud::gfx_repo_name_switch, Cloud::font_repo_name
 		};
-
-		for (auto const& target : explicitTargets) {
-			fsys::path fullPath = current_dir / target;
-			if (fsys::exists(fullPath)) {
-				delete_vec.push_back(fullPath);
+		if (std::find(managedTargets.begin(), managedTargets.end(), base_repo_name) == managedTargets.end()) {
+			managedTargets.push_back(base_repo_name);
+		}
+		static std::unordered_set<std::string> const protected_exts{ ".cpp", ".h", ".hpp", ".vcxproj", ".sln", ".user", ".filters" };
+		std::function<void(fsys::path const&)> remove_managed = [&](fsys::path const& path) {
+			std::error_code ec;
+			fsys::file_status const status = fsys::symlink_status(path, ec);
+			if (ec == std::errc::no_such_file_or_directory) return;
+			if (ec) throw fsys::filesystem_error("Could not inspect managed DAILY path", path, ec);
+			if (fsys::is_symlink(status) || fsys::is_regular_file(status)) {
+				std::string extension = path.extension().string();
+				std::transform(extension.begin(), extension.end(), extension.begin(),
+					[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+				if (!protected_exts.contains(extension)) fsys::remove(path);
+				return;
 			}
-		}
-
-		// 3. Delete everything in the list
-		for (auto const& file : delete_vec) {
-			deletePath(file);
-		}
+			if (!fsys::is_directory(status)) return;
+			std::vector<fsys::path> children;
+			for (auto const& child : fsys::directory_iterator(path)) children.push_back(child.path());
+			for (auto const& child : children) remove_managed(child);
+			if (fsys::is_empty(path)) fsys::remove(path);
+		};
+		for (auto const& target : managedTargets) remove_managed(current_dir / target);
 	}
 
 	// DeleteUPSNormals()
@@ -676,7 +440,13 @@ namespace Files {
 			if (file.is_directory()) {
 				continue;
 			}
-			if (Common::StringContains(file.path().string(), "_patch_normal.ups")) {
+			std::string extension = file.path().extension().string();
+			std::transform(extension.begin(), extension.end(), extension.begin(),
+				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			std::string filename = file.path().stem().string();
+			std::transform(filename.begin(), filename.end(), filename.begin(),
+				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+			if (extension == ".ups" && filename.ends_with("_patch_normal")) {
 				delete_vec.push_back(file.path().string());
 			}
 		}

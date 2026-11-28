@@ -43,10 +43,10 @@ int main(int argc, char* argv[]) {
 	// Select correct graphics repo based on platform
 	std::string repo{};
 	if (Configuration::ConfigMap["UseSwitchConfiguration"]) {
-		repo = EncryptString("DGRV3-AB-GFX");
+		repo = Cloud::gfx_repo_name_switch;
 	}
 	else {
-		repo = EncryptString("DGRV3-GFX");
+		repo = Cloud::gfx_repo_name_pc;
 	}
 
 	// Base files folder
@@ -190,8 +190,9 @@ int main(int argc, char* argv[]) {
 			continue;
 		}
 
-		// We don't want .ups files
-		if (Common::StringContains(file_str, ".ups")) {
+		std::string extension = j.path().extension().string();
+		std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		if (extension == ".ups") {
 			continue;
 		}
 
@@ -208,14 +209,14 @@ int main(int argc, char* argv[]) {
 		if (Configuration::ConfigMap["UseSwitchConfiguration"]) {
 			// Switch/Unity
 			// If it's not a .ab/.assets, continue
-			if (!Common::StringContains(file_str, ".ab") && !Common::StringContains(file_str, ".assets")) {
+			if (extension != ".ab" && extension != ".assets") {
 				continue;
 			}
 		}
 		else {
 			// Xbox|PC
 			// If it's not a .spc, continue
-			if (!Common::StringContains(file_str, ".spc") && !Common::StringContains(file_str, ".SPC")) {
+			if (extension != ".spc") {
 				continue;
 			}
 		}
@@ -228,13 +229,14 @@ int main(int argc, char* argv[]) {
 		std::string const& outname = modified.substr(0, modified.length() - input_format.length()) + "_patch" + ".ups";
 
 #ifdef _WIN32
-		std::string const& command = "\"" + ups.string() + "\" diff --base \"" + base + "\" --modified \"" + modified + "\" --output " + outname;
+		std::string const& command = "\"" + ups.string() + "\" diff --base \"" + base + "\" --modified \"" + modified + "\" --output \"" + outname + "\"";
 #else
-		std::string const& command = ups.string() + " diff --base \"" + base + "\" --modified \"" + modified + "\" --output " + outname;
+		std::string const& command = "\"" + ups.string() + "\" diff --base \"" + base + "\" --modified \"" + modified + "\" --output \"" + outname + "\"";
 #endif
 		
-		if (Common::executeBatch(command.c_str()) != 0) {
+		if (Common::executeBatch(command.c_str()) != 0 || !std::filesystem::is_regular_file(outname)) {
 			LOG("ERROR: UPS patch creation failed for " + modified, HERE, "Detective");
+			return EXIT_FAILURE;
 		}
 	}
 
@@ -243,7 +245,9 @@ int main(int argc, char* argv[]) {
 	// Delete all files in Distribute-GFX which aren't .ups files
 	std::vector<std::string> todelete{};
 	for (auto const& file : std::filesystem::recursive_directory_iterator(distr)) {
-		if (Common::StringContains(file.path().string(), ".ups")) {
+		std::string extension = file.path().extension().string();
+		std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+		if (extension == ".ups") {
 			continue;
 		}
 		if (file.is_directory()) {

@@ -4,7 +4,7 @@
 // The majority of this code was written between 2020 and 2022
 // 
 // This tool's purpose is to:
-// 1. Compute SHA-512 hashes for English and translated script files
+// 1. Compute SHA-512 hashes with calc_sha.h for English and translated files
 // 2. Compare both hashes to detect any byte-level differences
 // 3. Save lists of mismatched files and mismatched folders
 // 4. Provide a "part2" mode to compare SPC/PB files instead of .txt
@@ -105,8 +105,8 @@ int main(int argc, char* argv[]) {
 		}
 	}
 
-	const std::string repo = EncryptString("DGRV3");
-	const std::string repo_en = EncryptString("DGRV3_EN");
+	const std::string repo = Cloud::text_repo_name;
+	const std::string repo_en = Cloud::text_repo_en_name;
 
 	std::filesystem::path const current_dir = std::filesystem::current_path();
 	std::filesystem::path const dgrv3path = current_dir / repo;
@@ -265,8 +265,7 @@ bool DidSaveSha(std::filesystem::directory_entry const& file, bool const& ispart
 		buffer << in.rdbuf();  // exact bytes, no line ending normalization
 		in.close();
 
-		using namespace CoolNameLibrary;
-		const auto hash = HashCalc::CalculateHash<SHA512>(buffer.str());
+		const auto hash = HashCalc::CalculateHash(buffer.str());
 
 		// Output file: append "_sha" to the filename (keeps the existing convention)
 		// Append "_sha" to the filename to store the computed hash.
@@ -418,11 +417,10 @@ bool CalculateSome(
 			Common::StringContains(file_str, "vars_bak")) continue;
 
 		try {
-			using namespace CoolNameLibrary;
 			// Compare translated file SHA with English SHA.
 			// If different, record the file and save both hashes.
 
-			const auto first_hash = HashCalc::CalculateHash<SHA512>(safe_read_file(file.path()));
+			const auto first_hash = HashCalc::CalculateHash(safe_read_file(file.path()));
 
 			// Build English SHA path
 			auto en_path = std::filesystem::path(

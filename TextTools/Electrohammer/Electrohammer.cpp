@@ -1,3 +1,12 @@
+// Team DAIX, 2026
+// ELECTROHAMMER — TEXT COMPILATION ENTRY POINT
+//
+// The majority of this code was written between 2020 and 2022
+//
+// This program reads TextTools configuration and Necronomicon's changed-file
+// reports, maps eligible scripts to their target STX/SPC archives, runs the
+// compiler, and writes a report of the files compiled and skipped.
+
 #include <iostream>
 #include <string>
 #include <array>
@@ -24,7 +33,7 @@ int main(int argc, char* argv[]) {
 
 	std::vector<std::string> args(argv, argv + argc);
 
-	const std::string repo = EncryptString("DGRV3");
+	const std::string repo = Cloud::text_repo_name;
 
 	std::filesystem::path const current_dir = std::filesystem::current_path();
 	std::filesystem::path const dgrv3path = current_dir / repo;
@@ -73,7 +82,10 @@ int main(int argc, char* argv[]) {
 	std::vector<EntryMG::Entry> entries = EntryMG::CalculateEntries(folder_index_file, different_files_hashes, dgrv3path, where, current_dir, skipped_files);
 
 	// Compile all the entries found
-	Compiler::Compile(where, entries);
+	if (!Compiler::Compile(where, entries)) {
+		LOG("ERROR: Electrohammer compilation failed; report generation is skipped.", HERE, "Electrohammer");
+		return EXIT_FAILURE;
+	}
 
 	LOG("Creating report..", HERE, "Electrohammer");
 

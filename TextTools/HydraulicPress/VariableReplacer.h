@@ -1,3 +1,9 @@
+// Team DAIX, 2026
+// HYDRAULICPRESS — VARIABLE REPLACER INTERFACE
+//
+// This header declares variable substitution, SIGNAL marker handling, and
+// checks for variable tokens used in translated script text.
+
 #pragma once
 
 #include <vector>

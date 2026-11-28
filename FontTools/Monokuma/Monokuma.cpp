@@ -11,13 +11,13 @@
 // It performs:
 //   • Dependency checks (Git, .NET, 7za)
 //   • Sequential execution of:
-//         Monotaro   — clone/update DGRV3-Font repository
+//         Monotaro   — clone/update the configured font repository
 //         Monophanie — extract SPCTool/HTFont archives, prepare base fonts
 //         Monodam    — compile fonts (HTFont → STX/SRDV → SPC insertion)
 //         Monokid    — filter SPCs, keep only modified ones
 //         Monosuke   — generate UPS patches (if DISTRIBUTE enabled)
 //   • Final packaging of v3_font00.stx and v3_font00.srdv into gr_font.7z
-//     inside DGRV3/base_spc
+//     inside the configured base-content repository's base_spc folder
 //
 // Monokuma is the FontTools equivalent of Pianist from ImageTools. It ensures
 // that all font compilation steps run in the correct order and that the final
@@ -33,6 +33,12 @@
 #include <numeric>
 #include <cstdlib>
 #include <cstring>
+#include <stdexcept>
+#include <cctype>
+
+#ifdef _WIN32
+#include <Windows.h>
+#endif
 
 #include "../Common/Common.h"
 
@@ -60,12 +66,30 @@ int main(int argc, char* argv[]) {
 
 	bool all = false;
 	bool report = false;
+	std::string base_repo_name = Cloud::text_repo_name;
 
-	if (argc > 0) {
-		if (argv[1] != nullptr) {
-			if (strcmp(argv[1], EncryptString("--all")) == 0) {
-				all = true;
+	for (int index = 1; index < argc; ++index) {
+		std::string const argument = argv[index] ? argv[index] : "";
+		if (argument == "--all") {
+			all = true;
+		}
+		else if (argument == "--base-repo") {
+			if (index + 1 >= argc || !argv[index + 1]) {
+				LOG("ERROR: --base-repo requires a repository name.", HERE, "Monokuma");
+				return EXIT_FAILURE;
 			}
+			base_repo_name = argv[++index];
+			if (base_repo_name.empty() || base_repo_name == "." || base_repo_name == ".." ||
+				!std::all_of(base_repo_name.begin(), base_repo_name.end(), [](unsigned char c) {
+					return std::isalnum(c) || c == '-' || c == '_' || c == '.';
+				})) {
+				LOG("ERROR: --base-repo contains an invalid repository name.", HERE, "Monokuma");
+				return EXIT_FAILURE;
+			}
+		}
+		else {
+			LOG("ERROR: Unknown argument: " + argument, HERE, "Monokuma");
+			return EXIT_FAILURE;
 		}
 	}
 
@@ -102,9 +126,15 @@ int main(int argc, char* argv[]) {
 
 	LOG("Checking dependencies:", HERE, "Monokuma");
 	// Get info about Git (Ropeway needs it)
-	Common::executeBatch("git --version");
+	if (Common::executeBatch("git --version") != 0) {
+		LOG("ERROR: Git is required by FontTools.", HERE, "Monokuma");
+		return EXIT_FAILURE;
+	}
 	// Get info about .NET (Electrohammer needs it because SPCTool/((old) STXTool) need it)
-	Common::executeBatch("dotnet --info");
+	if (Common::executeBatch("dotnet --info") != 0) {
+		LOG("ERROR: .NET is required by FontTools.", HERE, "Monokuma");
+		return EXIT_FAILURE;
+	}
 	LOG("\n", HERE, "Monokuma");
 
 	commands.push_back({ monotaro, {report_string} });
@@ -117,6 +147,11 @@ int main(int argc, char* argv[]) {
 	commands.push_back({ monosuke, {report_string} });
 
 #endif
+
+	if (commands.empty()) {
+		LOG("ERROR: Couldn't find any program to run!", HERE, "Monokuma");
+		return EXIT_FAILURE;
+	}
 
 	for (auto c : commands) {
 #ifdef _WIN32
@@ -132,15 +167,18 @@ int main(int argc, char* argv[]) {
 
 		if (std::filesystem::exists("ropeway_failed.txt") || std::filesystem::exists("vgit_failed.txt")) {
 			LOG("ERROR: Interrupting compilation due to cloning error...", HERE, "Monokuma");
-			break;
+			return EXIT_FAILURE;
 		}
 
-		Common::executeBatch(c.Filename.c_str(), c.Arguments);
-	}
-
-	if (commands.empty()) {
-		LOG("ERROR: Couldn't find any program to run!", HERE, "Monokuma");
-		return EXIT_FAILURE;
+		int const status = Common::executeBatch(c.Filename.c_str(), c.Arguments);
+		if (status != 0) {
+			LOG("ERROR: " + c.Filename + " exited with status " + std::to_string(status) + ".", HERE, "Monokuma");
+			return EXIT_FAILURE;
+		}
+		if (std::filesystem::exists("ropeway_failed.txt") || std::filesystem::exists("vgit_failed.txt")) {
+			LOG("ERROR: A tool reported a repository clone failure.", HERE, "Monokuma");
+			return EXIT_FAILURE;
+		}
 	}
 
 	std::filesystem::path const cur = std::filesystem::current_path();
@@ -157,9 +195,9 @@ int main(int argc, char* argv[]) {
 #endif
 
 	// Locate the main DGRV3 repository from TextTools (NOT DGRV3-Font)
-	std::filesystem::path const dgrv3 = cur / "DGRV3";
-	if (!std::filesystem::exists(dgrv3)) {
-		LOG("WARNING: " + dgrv3.string() + " could not be found (it's fine if it's not being ran by Daily)!", HERE, "Monokuma");
+	std::filesystem::path const dgrv3 = cur / base_repo_name;
+	if (!std::filesystem::is_directory(dgrv3)) {
+		LOG("ERROR: Base asset repository is missing: " + dgrv3.string(), HERE, "Monokuma");
 		return EXIT_FAILURE;
 	}
 
@@ -168,8 +206,8 @@ int main(int argc, char* argv[]) {
 	std::filesystem::path const gr_font = v3_base_spc / "gr_font.7z";
 
 	// Locate the newly compiled font00 files inside DGRV3-Font
-	std::filesystem::path const cur_font = cur / "DGRV3-Font";
-	if (!std::filesystem::exists(cur_font)) {
+	std::filesystem::path const cur_font = cur / Cloud::font_repo_name;
+	if (!std::filesystem::is_directory(cur_font)) {
 		LOG("ERROR:" + cur_font.string() + " could not be found!", HERE, "Monokuma");
 		return EXIT_FAILURE;
 	}
@@ -179,23 +217,67 @@ int main(int argc, char* argv[]) {
 	std::filesystem::path const new_stx = cur_gr_font / "v3_font00.stx";
 	std::filesystem::path const new_srdv = cur_gr_font / "v3_font00.srdv";
 
-	// Delete the old gr_font.7z
-	std::string const remove_command = "rm " + gr_font.string();
-	Common::executeBatch(remove_command.c_str());
+	if (!std::filesystem::is_regular_file(new_stx) || !std::filesystem::is_regular_file(new_srdv)) {
+		LOG("ERROR: Font compiler did not produce both v3_font00 files.", HERE, "Monokuma");
+		return EXIT_FAILURE;
+	}
 
-	// Create a new gr_font.7z containing the updated font00 files
+	// Build and verify a replacement beside the original archive. Never remove
+	// the original until the temporary archive has passed 7-Zip's integrity test.
+	auto const stamp = std::chrono::high_resolution_clock::now().time_since_epoch().count();
+	std::filesystem::path const temporary_archive = v3_base_spc / ("gr_font.tmp." + std::to_string(stamp) + ".7z");
+	if (std::filesystem::exists(temporary_archive)) {
+		LOG("ERROR: Temporary font archive path already exists.", HERE, "Monokuma");
+		return EXIT_FAILURE;
+	}
+
 #ifdef _WIN32
-	std::string const create_7z = "\"" + _7za.string() + "\" a " + gr_font.string() + " " + new_stx.string() + " " + new_srdv.string();
+	std::string const change_dir = "cd /d \"" + cur_gr_font.string() + "\" && ";
+	std::string const seven_zip = "\"" + _7za.string() + "\"";
 #else
-	std::string const create_7z = "7za a " + gr_font.string() + " " + new_stx.string() + " " + new_srdv.string();
+	std::string const change_dir = "cd \"" + cur_gr_font.string() + "\" && ";
+	std::string const seven_zip = "7za";
 #endif
+	std::string const create_7z = change_dir + seven_zip + " a -t7z \"" + temporary_archive.string() +
+		"\" \"v3_font00.stx\" \"v3_font00.srdv\"";
+	std::string const test_7z = change_dir + seven_zip + " t \"" + temporary_archive.string() + "\"";
 
-	Common::executeBatch(create_7z.c_str());
+	if (Common::executeBatch(create_7z.c_str()) != 0 || !std::filesystem::is_regular_file(temporary_archive)) {
+		std::error_code cleanup_error;
+		std::filesystem::remove(temporary_archive, cleanup_error);
+		LOG("ERROR: Could not create the temporary gr_font.7z archive; the original archive was kept.", HERE, "Monokuma");
+		return EXIT_FAILURE;
+	}
+	if (Common::executeBatch(test_7z.c_str()) != 0) {
+		std::error_code cleanup_error;
+		std::filesystem::remove(temporary_archive, cleanup_error);
+		LOG("ERROR: Temporary gr_font.7z failed integrity verification; the original archive was kept.", HERE, "Monokuma");
+		return EXIT_FAILURE;
+	}
+
+#ifdef _WIN32
+	if (!MoveFileExW(temporary_archive.c_str(), gr_font.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+		std::error_code cleanup_error;
+		std::filesystem::remove(temporary_archive, cleanup_error);
+		LOG("ERROR: Could not atomically replace gr_font.7z; the original archive was kept.", HERE, "Monokuma");
+		return EXIT_FAILURE;
+	}
+#else
+	std::error_code replace_error;
+	std::filesystem::rename(temporary_archive, gr_font, replace_error);
+	if (replace_error) {
+		std::error_code cleanup_error;
+		std::filesystem::remove(temporary_archive, cleanup_error);
+		LOG("ERROR: Could not atomically replace gr_font.7z; the original archive was kept.", HERE, "Monokuma");
+		return EXIT_FAILURE;
+	}
+#endif
 
 	LOG("All done!", HERE, "Monokuma");
 	LOG("\n", HERE, "Monokuma");
 
 	DisplayTime();
+	return EXIT_SUCCESS;
 }
 
 void DisplayTime(void) {

@@ -56,19 +56,7 @@ Without Ropeway, none of the other tools have a repository to operate on.
 ## ⚙️ Features & Responsibilities
 
 ### ✔ 1. Authentication & URL Construction
-Ropeway uses:
-
-- GitHub username  
-- GitHub token  
-- GitHub repo owner  
-
-to build an authenticated HTTPS URL:
-
-```cpp
-CalculateRepoURL(username, token, password, owner, repo);
-```
-
-Password authentication is deprecated; token is required.
+Repository owner and names come from `Shared/Cloud.h`. Set `Cloud::github_username` and `Cloud::github_token` there for private repositories. `GitAuth` supplies authentication to each Git process without embedding credentials in the URL or requiring Git Credential Manager or GitHub CLI.
 
 ### ✔ 2. Clone English Branch First
 

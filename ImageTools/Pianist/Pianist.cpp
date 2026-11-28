@@ -106,25 +106,31 @@ int main(int argc, char* argv[]) {
 		if (!std::filesystem::exists(c.Filename)) {
 			LOG("ERROR: \"" + c.Filename + "\" could not be found in " + std::filesystem::current_path().string() + "!", HERE, "Pianist");
 			LOG("The execution of the program cannot continue.", HERE, "Pianist");
-			return -1;
+			return EXIT_FAILURE;
 		}
 
 		if (std::filesystem::exists("adventurer_failed.txt") || std::filesystem::exists("vgit_failed.txt")) {
 			LOG("ERROR: Interrupting compilation due to cloning error...", HERE, "Pianist");
-			break;
+			return EXIT_FAILURE;
 		}
 
-		Common::executeBatch(c.Filename.c_str(), c.Arguments);
+		int const ret = Common::executeBatch(c.Filename.c_str(), c.Arguments);
+		if (ret != 0) {
+			LOG("ERROR: \"" + c.Filename + "\" failed with exit code " + std::to_string(ret), HERE, "Pianist");
+			return ret;
+		}
 	}
 
 	if (commands.empty()) {
 		LOG("ERROR: Couldn't find any program to run!", HERE, "Pianist");
+		return EXIT_FAILURE;
 	}
 
 	LOG("All done!", HERE, "Pianist");
 	LOG("\n", HERE, "Pianist");
 
 	DisplayTime();
+	return EXIT_SUCCESS;
 }
 
 void DisplayTime(void) {

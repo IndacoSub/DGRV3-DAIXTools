@@ -3,15 +3,10 @@
 
 // The majority of this code was written between 2020 and 2022
 
-// This tool's purpose is to:
-// 1. Clone a GitHub repository
-// 2. Copy the cloned folder into a new DGRV3_EN folder
-// 3. "Clone" again, now the master/main branch + other stuff
-// That's it.
-
-// It makes use of the embedded "VGit" library (also by Team DAIX)
-// Ropeway orchestrates cloning and preparing multiple branches of the DGRV3 repo.
-// It relies on VGit/VGitUtils to perform all Git operations via shell commands.
+// This tool's purpose is to clone the configured text repository and prepare
+// its comparison copy and selected branches using the names in Shared/Cloud.h.
+// It can also merge eligible beta branches when enabled by configuration or
+// the --beta argument. Git operations use the shared VGit/VGitUtils helpers.
 
 #include <iostream>
 #include <string>
@@ -28,6 +23,7 @@
 
 #include "../Common/Config.h"
 #include "../Common/Common.h"
+#include "../../Shared/Cloud.h"
 
 #include "vgit.h"
 #include "vgit_utils.h"
@@ -48,27 +44,20 @@ int main(int argc, char* argv[]) {
 		}
 	}
 
-	// YOUR GitHub Username
-	static const std::string gh_username = EncryptString(""); // Provide your own!
+	if (Cloud::repo_owner.empty() || Cloud::github_username.empty() || Cloud::github_token.empty()) {
+		LOG("ERROR: Configure Cloud::repo_owner, github_username, and github_token in Shared/Cloud.h.", HERE, "Ropeway");
+		VGitUtils::SaveToFile("vgit_failed.txt", ":(");
+		return EXIT_FAILURE;
+	}
+	GitAuth::SetCredentials(Cloud::github_username, Cloud::github_token);
 
-	// YOUR GitHub Password
-	static const std::string gh_password = EncryptString(""); // Provide your own!
-
-	// GitHub Token
-	// Since 2022?, you can no longer sign in automatically with GitHub using only username and password
-	// If you saw the real gh_token in the source code... no you didn't, alright?
-	static const std::string gh_token = EncryptString(""); // Provide your own!
-
-	// Cloning repo owner
-	static const std::string gh_owner = EncryptString(""); // Provide your own!
-
-	// **PRETTY MUCH THE WHOLE CODEBASE DEPENDS ON THE PRESENCE OF THE DGRV3 AND DGRV3_EN FOLDERS**
+	// The pipeline uses the repository folder names configured in Shared/Cloud.h.
 	
 	// Repository name (and also folder)
-	const std::string repo = EncryptString("DGRV3");
+	const std::string repo = Cloud::text_repo_name;
 
 	// English branch folder
-	const std::string repo_en = EncryptString("DGRV3_EN");
+	const std::string repo_en = Cloud::text_repo_en_name;
 
 	std::filesystem::path const current_dir = std::filesystem::current_path();
 	std::filesystem::path const dgrv3path = current_dir / repo;
@@ -83,16 +72,7 @@ int main(int argc, char* argv[]) {
 	Configuration::ViewDebugCurrentConfig();
 	LOG("Done reading config", HERE, "Ropeway");
 
-	// Abort early if authentication details are missing; cloning cannot proceed.
-
-	if (gh_username.empty() || gh_token.empty()) {
-		LOG("ERROR: Empty credentials! Can't clone anything...", HERE, "Ropeway");
-		VGitUtils::SaveToFile("vgit_failed.txt", ":(");
-		return EXIT_FAILURE;
-	}
-
-	// Basically login automatically
-	std::string const& repo_url = VGitUtils::CalculateRepoURL(gh_username, gh_token, gh_password, gh_owner, repo);
+	std::string const repo_url = VGitUtils::GetActualRepoURL(Cloud::repo_owner, repo);
 
 	// This is a list of branches that we *don't* want to compile as beta (so we completely ignore them)
 	// Including MAIN_BRANCH and not MAIN_BRANCH_2 is fine
@@ -103,6 +83,7 @@ int main(int argc, char* argv[]) {
 	// if it's already there
 	std::vector<std::string> static const taken_branches{
 		MAIN_BRANCH,
+		MAIN_BRANCH_2,
 		"HEAD",
 		"english",
 		"french",
@@ -137,27 +118,29 @@ bool Clone(std::string const& repo, std::string const& repo_url, std::string con
 	static const std::string compare_with = EncryptString("english");
 
 	// Get the current git version
-	VGit::GetGitVersion();
+	if (!VGit::GetGitVersion()) return false;
 
 	// Clones the english branch first
-	VGit::CloneRepositoryBranch(repo_url, compare_with);
+	if (!VGit::CloneRepositoryBranch(repo_url, compare_with) || !std::filesystem::is_directory(repo)) return false;
 
 	/*
-	// Renames the "DGRV3" folder (which is the english now) to repo_en (DGRV3_EN)
+	// Renames the current clone to the configured comparison-folder name.
 	VGitUtils::RenameFolder(repo, repo_en);
 	*/
 	// Duplicate the English branch into a separate folder for later patching and comparison.
 
 
-	VGitUtils::CopyFolder(repo, repo_en);
+	if (!VGitUtils::CopyFolder(repo, repo_en)) return false;
 
-	// Switch the original clone to the main branch and update it before beta merging.
+	// Switch the original clone to the detected default branch before beta merging.
 
-	System::ExecuteCD(repo, GIT_COMMAND_CHECKOUT + MAIN_BRANCH, false);
-	System::ExecuteCD(repo, GIT_COMMAND_FETCH + " origin");
-	System::ExecuteCD(repo, GIT_COMMAND_PULL);
+	std::string default_branch = VGitUtils::GetDefaultBranch(repo);
+	if (default_branch.empty()) default_branch = VGitUtils::GetRemoteDefaultBranch(repo_url);
+	if (default_branch.empty() || !VGit::Checkout(repo, default_branch) || !VGit::Fetch(repo, "origin") ||
+		!VGit::Pull(repo, default_branch, "pull_result.txt")) return false;
+	VGitUtils::DoDeleteFile((std::filesystem::path(repo) / "pull_result.txt").string());
 
-	// Clones the main branch
+	// Clone the main/default branch
 	// VGit::CloneRepositoryMain(repo_url);
 
 	// If we want to use beta stuff

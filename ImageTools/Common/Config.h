@@ -1,7 +1,11 @@
 // Team DAIX, 2026
-// CONFIG
+// IMAGETOOLS — CONFIGURATION
 
 // The majority of this code was written between 2020 and 2022
+//
+// This header defines ImageTools' default configuration flags and reads
+// ImageConfig.config values that control platform selection, on-demand files,
+// alternate assets, and compilation behavior.
 
 #pragma once
 

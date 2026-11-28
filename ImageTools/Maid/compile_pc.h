@@ -145,7 +145,7 @@ namespace PC {
 	void CalculateSrd(std::filesystem::path const& srdtool_loc, std::string const& png, std::string const& srd);
 	void CalculateSpc(std::string const& srd, std::filesystem::path const& program, std::string const& spc_file);
 	void DeleteUnchanged(std::filesystem::path const& dgrv3path, std::vector<std::string> const& changed_files);
-	void CompileImages(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string> const& spc_list, std::vector<std::string> const& srd_list,
+	bool CompileImages(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string> const& spc_list, std::vector<std::string> const& srd_list,
 		std::filesystem::path const& where, std::filesystem::path const& dgrv3path);
 	void CompileMinigames(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string>& seen_spc,
 		std::filesystem::path const& where, std::filesystem::path const& dgrv3path);
@@ -153,6 +153,6 @@ namespace PC {
 	Common::SplitType SortEntriesBySRD(std::vector<Common::FileStructure> const& entries, std::vector<std::string> const& srd_list);
 	std::vector<Common::FileStructure> PreprocessPNG(std::filesystem::path const& dgrv3path, std::filesystem::path const& where, std::string const& repo, std::vector<std::string>& seen_spc, std::vector<std::string>& seen_spc_raw, std::vector<std::string>& seen_srd);
 	void CalculateAllEntriesSPC(std::vector<Common::FileStructure> const& entries);
-	void DownloadSPC(std::string const& output_spc, std::string const& dl_repo_path);
+	bool DownloadSPC(std::string const& output_spc, std::string const& dl_repo_path);
 	std::string ReplaceLastOccurrence(const std::string& str, const std::string& from, const std::string& to);
 }

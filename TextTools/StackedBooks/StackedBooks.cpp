@@ -39,9 +39,14 @@ int main(int argc, char* argv[]) {
 	if (!std::filesystem::exists(current_dir / hiddendoor)) {
 		LOG("ERROR: \"" + hiddendoor + "\" could not be found!", HERE, "HiddenDoor");
 		LOG("The execution of the program cannot continue.", HERE, "HiddenDoor");
-		return -1;
+		return EXIT_FAILURE;
 	}
 	std::string const command = hiddendoor + " " + args_str;
 	//std::cout << "HiddenDoor executable: " << hiddendoor << std::endl;
-	Common::executeBatch(command.c_str());
+	int const status = Common::executeBatch(command.c_str());
+	if (status != 0) {
+		LOG("HiddenDoor failed with exit code " + std::to_string(status), HERE, "StackedBooks");
+		return status;
+	}
+	return EXIT_SUCCESS;
 }

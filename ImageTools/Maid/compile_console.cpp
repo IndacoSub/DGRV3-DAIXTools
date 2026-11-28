@@ -25,6 +25,7 @@
 
 #include "../Common/Cloud.h"
 #include "../Common/Common.h"
+#include "../../Shared/GitAuth.h"
 
 namespace Console {
 
@@ -44,7 +45,7 @@ namespace Console {
 		std::vector<Common::FileStructure> const fs_vec = PreprocessPNG(dgrv3path, dgrv3path / basefolder / Cloud::dl_repo_name, repo, std::ref(seen));
 
 		// Compile all modified PNGs into their corresponding AssetBundles or sharedassets files.
-		CompileImages(fs_vec, seen);
+		if (!CompileImages(fs_vec, seen)) return false;
 
 		auto assets = dgrv3path / basefolder / Cloud::dl_repo_name / "Data" / "sharedassets0.assets";
 
@@ -62,7 +63,7 @@ namespace Console {
 		// asset/bundle manipulation APIs. It can replace textures and text
 		// inside .assets and .ab files by rewriting Unity’s serialized data.
 		// Skip if either the font file or the target asset is missing.
-		// UAFGJ: https://github.com/IndacoSub/UABEA/tree/custom
+		// UAFGJ is the Unity asset injector used by the console pipeline.
 
 		for (const auto& font : fonts) {
 			if (std::filesystem::exists(font) && std::filesystem::exists(assets)) {
@@ -79,7 +80,7 @@ namespace Console {
 	// Compile all AssetBundles / sharedassets files referenced by PNGs.
 	// Handles downloading missing files (FileOnDemand), sorting, and multithreaded processing.
 
-	void CompileImages(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string> const& seen) {
+	bool CompileImages(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string> const& seen) {
 
 		// FileOnDemand: download only the specific AssetBundles needed for compilation
 		// instead of cloning the entire graphics repository.
@@ -93,7 +94,7 @@ namespace Console {
 
 			for (auto const& file : seen) {
 				if (!std::filesystem::exists(file)) {
-					DownloadABOrAsset(file, file, 0);	// Same argument for both...?
+					if (!DownloadABOrAsset(file, file, 0)) return false;
 				}
 			}
 		}
@@ -131,12 +132,13 @@ namespace Console {
 				auto const diff = std::chrono::duration_cast<std::chrono::seconds>(now - start_time);
 				if (diff.count() > 300) {
 					LOG("ERROR: Too much time passed calculating ABs!", HERE, "Maid");
-					return;
+					return false;
 				}
 			}
 		}
 
 		LOG("Done!", HERE, "Maid");
+		return true;
 	}
 
 	// Scan the repo for PNG/TGA files and determine their target AssetBundle or sharedassets file.
@@ -146,7 +148,7 @@ namespace Console {
 
 		std::vector<Common::FileStructure> fs_vec{};
 
-		// Iterate through the repository folder (DGRV3-AB-GFX)
+		// Iterate through the configured console graphics repository.
 		// And look for .png files inside any subdirectory
 		for (auto const& file : std::filesystem::recursive_directory_iterator(dgrv3path)) {
 
@@ -235,71 +237,38 @@ namespace Console {
 
 		std::replace(folder.begin(), folder.end(), '\\', '/');
 
-		std::string const output_ab_noname = std::filesystem::path(output_file).parent_path().string();
-		std::filesystem::create_directories(output_ab_noname);
+		std::filesystem::path const output_parent = std::filesystem::path(output_file).parent_path();
+		if (!output_parent.empty()) std::filesystem::create_directories(output_parent);
 
 		// Download raw file from GitHub using authenticated curl request.
 		// Uses --retry to handle transient network failures.
 
-		std::string const command = "curl -s -H \"Authorization: token " + Cloud::dl_repo_token + "\" -L https://raw.githubusercontent.com/" +
-			Cloud::dl_repo_owner + "/" + Cloud::dl_repo_name + "/" + Cloud::dl_branch + "/" + folder +
-			" --retry 3 --retry-delay 1 --create-dirs -o " + dl_output;
-
-		// System or Common::ExecuteBatch?
-		if (Common::executeBatch(command.c_str(), {}, true) != 0) {
-			// Log
-		}
+		std::string const url = "https://raw.githubusercontent.com/" + Cloud::DownloadRepoOwner() + "/" + Cloud::dl_repo_name + "/" + Cloud::dl_branch + "/" + folder;
+		std::error_code remove_error;
+		std::filesystem::remove(dl_output, remove_error);
+		int const download_status = GitAuth::RunCurl({ "--fail", "--silent", "--show-error", "--location", "--retry", "3", "--retry-delay", "1", "--create-dirs", "--output", dl_output, url });
 
 		// GitHub raw returns "404: Not Found" as file content, not HTTP status.
 		// Detect this to avoid treating invalid downloads as valid files.
 
-		bool const ab_exists = std::filesystem::exists(output_file);
-		bool valid_file = true;
-		if (ab_exists) {
-			std::ifstream inab(output_file, std::ios::in);
-			std::stringstream ss{};
-			ss << inab.rdbuf();
-			inab.close();
-			valid_file = ss.str() != "404: Not Found";
-		}
+		bool const ab_exists = download_status == 0 && std::filesystem::is_regular_file(dl_output);
 
-		if (!ab_exists || !valid_file) {
+		if (!ab_exists) {
 			LOG("ERROR: Couldn't download: " + folder, HERE, "Maid");
-			if (dl_repo_path.length() > 0) {
+			if (!dl_repo_path.empty() && tryno < 2) {
 				std::string input = dl_repo_path;
 				std::filesystem::path p(input);
-				std::string const url = p.parent_path().string();
 				std::string const filename = p.filename().string();
 				std::string out_allcaps = filename;
 				std::string out_nocaps = filename;
-				std::transform(out_allcaps.begin(), out_allcaps.end(), out_allcaps.begin(), [](char a) {return std::toupper(a); });
-				std::transform(out_nocaps.begin(), out_nocaps.end(), out_nocaps.begin(), [](char a) {return std::tolower(a); });
-				std::string selected{};
-				switch (tryno) {
-				case 0:
-					selected = out_nocaps;
-					break;
-				case 1:
-					selected = out_allcaps;
-					break;
-				default:
-					break;
-				}
-				p = p.parent_path();
-				std::filesystem::path const ret = p / selected;
-				input = ret.string();
-				// Retry download using lowercase and uppercase filenames.
-
-				if (input != selected && tryno <= 1) {
-					bool const retry = DownloadABOrAsset(input, input, tryno + 1);	// Let's try both
-					if (!retry) {
-						return false;
-					}
-				}
-				else {
-					LOG("ERROR: Complete failure when trying to download " + folder, HERE, "Maid");
-				}
+				std::transform(out_allcaps.begin(), out_allcaps.end(), out_allcaps.begin(), [](unsigned char a) {return static_cast<char>(std::toupper(a)); });
+				std::transform(out_nocaps.begin(), out_nocaps.end(), out_nocaps.begin(), [](unsigned char a) {return static_cast<char>(std::tolower(a)); });
+				std::filesystem::path candidate = p.parent_path() / (tryno == 0 ? out_nocaps : out_allcaps);
+				if (tryno == 0 && candidate.string() == dl_repo_path) candidate = p.parent_path() / out_allcaps;
+				if (candidate.string() != dl_repo_path) return DownloadABOrAsset(candidate.string(), candidate.string(), tryno + 1);
 			}
+			LOG("ERROR: Complete failure when trying to download " + folder, HERE, "Maid");
+			return false;
 		}
 		else {
 			if (tryno > 0) {
@@ -317,6 +286,7 @@ namespace Console {
 		}
 		catch (const std::filesystem::filesystem_error& e) {
 			LOG(std::string("ERROR copying file: ") + dl_output + " to " + selected_out + " - " + e.what(), HERE, "Maid");
+			return false;
 		}
 
 		return true;
