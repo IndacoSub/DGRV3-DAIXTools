@@ -13,7 +13,6 @@
 //   • Blacklisted SPCs that cannot be compiled
 //   • Special-case SRD filenames and alias resolution tables
 //   • Matryoshka SPC mappings (nested SPC → parent SPC)
-//   • Atomic counters for multithreaded SRD/SPC compilation
 //   • Function declarations for ALT handling, SRD/SPC generation,
 //     preprocessing, sorting, downloading, and cleanup
 //
@@ -25,11 +24,11 @@
 
 #include <vector>
 #include <string>
-#include <atomic>
 #include <filesystem>
 #include <array>
 
 #include "Maid.h"
+#include "../Common/Download.h"
 
 #define EN(x, y) std::make_pair(x, y)
 #define AL(x, y, z) std::make_tuple(x, y, z)
@@ -133,26 +132,24 @@ namespace PC {
 		EN((nil / "flash" / "trial" / "spcpack" / "t_chara_name_US" / "t_kaiwa_chara_name_u_027.spc").string(), (nil / "flash" / "trial" / "spcpack" / "t_chara_name_US.spc").string()), // Monokubs
 	};
 
-	// Atomic counters used for multithreaded compilation progress tracking.
-	// Incremented whenever an SPC or SRD file is successfully compiled.
-
-	inline std::atomic<std::uint64_t> SPCCompiled = 0;
-	inline std::atomic<std::uint64_t> SRDCompiled = 0;
-
-	bool CompilePC(std::filesystem::path const& current_dir, std::string const& repo, std::string const& basefolder);
+	bool CompilePC(std::filesystem::path const& current_dir, ImageAssets::Layout const& layout,
+		std::optional<ImageAssets::DownloadSource> const& source);
 
 	void HandleAltFiles(std::filesystem::path const& dgrv3path);
-	void CalculateSrd(std::filesystem::path const& srdtool_loc, std::string const& png, std::string const& srd);
-	void CalculateSpc(std::string const& srd, std::filesystem::path const& program, std::string const& spc_file);
+	bool CalculateSrd(std::filesystem::path const& location, std::string const& png, std::string const& srd,
+		DAIXProcess::Deadline deadline = {});
+	bool CalculateSpc(std::string const& srd, std::filesystem::path const& location, std::string const& spc,
+		DAIXProcess::Deadline deadline = {});
 	void DeleteUnchanged(std::filesystem::path const& dgrv3path, std::vector<std::string> const& changed_files);
 	bool CompileImages(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string> const& spc_list, std::vector<std::string> const& srd_list,
-		std::filesystem::path const& where, std::filesystem::path const& dgrv3path);
-	void CompileMinigames(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string>& seen_spc,
-		std::filesystem::path const& where, std::filesystem::path const& dgrv3path);
+		std::filesystem::path const& where, std::filesystem::path const& dgrv3path,
+		std::optional<ImageAssets::DownloadSource> const& source);
+	bool CompileMinigames(std::vector<std::string>& seen_spc, std::filesystem::path const& dgrv3path);
 	Common::SplitType SortEntriesBySPC(std::vector<Common::FileStructure> const& entries, std::vector<std::string> const& spc_list);
 	Common::SplitType SortEntriesBySRD(std::vector<Common::FileStructure> const& entries, std::vector<std::string> const& srd_list);
-	std::vector<Common::FileStructure> PreprocessPNG(std::filesystem::path const& dgrv3path, std::filesystem::path const& where, std::string const& repo, std::vector<std::string>& seen_spc, std::vector<std::string>& seen_spc_raw, std::vector<std::string>& seen_srd);
-	void CalculateAllEntriesSPC(std::vector<Common::FileStructure> const& entries);
-	bool DownloadSPC(std::string const& output_spc, std::string const& dl_repo_path);
+	std::vector<Common::FileStructure> PreprocessPNG(std::filesystem::path const& dgrv3path, std::filesystem::path const& where,
+		std::optional<ImageAssets::DownloadSource> const& source, std::vector<std::string>& seen_spc, std::vector<std::string>& seen_spc_raw, std::vector<std::string>& seen_srd);
+	bool DownloadSPC(ImageAssets::DownloadSource const& source, std::filesystem::path const& root,
+		std::filesystem::path const& destination);
 	std::string ReplaceLastOccurrence(const std::string& str, const std::string& from, const std::string& to);
 }

@@ -21,23 +21,21 @@
 
 #include "compile_pc.h"
 
-#include <regex>
 #include <thread>
 
 #ifdef _WIN32
 #include <Windows.h>
 #endif
 
-#include "../Common/Cloud.h"
 #include "../Common/Common.h"
-#include "../../Shared/GitAuth.h"
 
 namespace PC {
 
-	bool CompilePC(std::filesystem::path const& current_dir, std::string const& repo, std::string const& basefolder) {
+	bool CompilePC(std::filesystem::path const& current_dir, ImageAssets::Layout const& layout,
+		std::optional<ImageAssets::DownloadSource> const& source) {
 
-		std::filesystem::path const dgrv3path = current_dir / repo;
-		std::filesystem::path const where = (dgrv3path / basefolder / Cloud::dl_repo_name);
+		std::filesystem::path const dgrv3path = current_dir / layout.graphics_repository;
+		std::filesystem::path const where = dgrv3path / layout.base_folder / layout.download_repository;
 
 		if (!std::filesystem::exists(dgrv3path)) {
 			LOG("ERROR: One of the folders where the files to inject are located was not found!", HERE, "Maid");
@@ -75,7 +73,7 @@ namespace PC {
 		//   • whether they are special, aliased, or matryoshka assets
 		// Builds the FileStructure list used for compilation.
 
-		auto const fs_vec = PC::PreprocessPNG(dgrv3path, where, repo, std::ref(seen_spc), std::ref(seen_spc_raw), std::ref(seen_srd));
+		auto const fs_vec = PC::PreprocessPNG(dgrv3path, where, source, std::ref(seen_spc), std::ref(seen_spc_raw), std::ref(seen_srd));
 		if (fs_vec.empty()) {
 			LOG("ERROR: Empty file vector...", HERE, "Maid");
 			return false;
@@ -84,14 +82,14 @@ namespace PC {
 		// Compile all standard PNG → SRD → SPC transformations.
 		// Handles SRD generation, SPC repacking, and multithreaded execution.
 
-		if (!PC::CompileImages(fs_vec, seen_spc_raw, seen_srd, where, dgrv3path)) return false;
+		if (!PC::CompileImages(fs_vec, seen_spc_raw, seen_srd, where, dgrv3path, source)) return false;
 
 		// Inject minigame assets manually.
 		// These files do not follow normal SRD/SPC structure and must be inserted
 		// directly into their target SPCs.
 
 
-		PC::CompileMinigames(fs_vec, std::ref(seen_spc), where, dgrv3path);
+		if (!PC::CompileMinigames(seen_spc, dgrv3path)) return false;
 
 		if (!Configuration::ConfigMap["FileOnDemand"]) {
 			// Remove SPC files that were not modified.
@@ -112,8 +110,7 @@ namespace PC {
 		return true;
 	}
 
-	void CompileMinigames(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string>& seen_spc,
-		std::filesystem::path const& where, std::filesystem::path const& dgrv3path) {
+	bool CompileMinigames(std::vector<std::string>& seen_spc, std::filesystem::path const& dgrv3path) {
 
 		// Files to be injected manually
 
@@ -123,7 +120,7 @@ namespace PC {
 
 		if (!std::filesystem::exists(noimages)) {
 			LOG("\"noimages\" folder does not exist in repo.", HERE, "Maid");
-			return;
+			return true;
 		}
 
 		for (auto const& entry : minigame_entries) {
@@ -162,7 +159,7 @@ namespace PC {
 				auto actual = file.path().string();
 
 				LOG("Manually inserting minigame file: " + noimagepath.string() + " in " + actual, HERE, "Maid");
-				CalculateSpc(noimagepath.string(), current_dir, actual);
+				if (!CalculateSpc(noimagepath.string(), current_dir, actual)) return false;
 
 				std::string fspc_name = std::filesystem::path(file).filename().string();
 				std::transform(fspc_name.begin(), fspc_name.end(), fspc_name.begin(),
@@ -176,9 +173,11 @@ namespace PC {
 				break;
 			}
 		}
+		return true;
 	}
 
-	std::vector<Common::FileStructure> PreprocessPNG(std::filesystem::path const& dgrv3path, std::filesystem::path const& where, std::string const& repo,
+	std::vector<Common::FileStructure> PreprocessPNG(std::filesystem::path const& dgrv3path, std::filesystem::path const& where,
+		std::optional<ImageAssets::DownloadSource> const& source,
 		std::vector<std::string>& seen_spc, std::vector<std::string>& seen_spc_raw, std::vector<std::string>& seen_srd) {
 
 		std::vector<Common::FileStructure> fs_vec{};
@@ -401,78 +400,32 @@ namespace PC {
 				}
 			}
 
-			auto const& fold2 = fold;
-			// Get the folder containing the SPCs
-			auto spc_fold = fold2.parent_path();
-			// By calculating where our SPC folder is, we can
-			// assume that the .spc file is inside that folder
-			// so we can just create a new variable and use it
-			// as a "link" to our .spc file
-
-			for (int m = 0; m < matrioska_levels; m++) {
-				spc_fold = spc_fold.parent_path();
-			}
-
-			// (cannot be const)
-			auto relative_path = file.path().parent_path().string();
-			std::size_t const find_repo_in_path = relative_path.find(repo);
-			if (find_repo_in_path == std::string::npos) {
-				LOG("ERROR: Couldn't find " + repo, HERE, "Maid");
+			auto const relative = DAIXFiles::RelativePath(dgrv3path, file.path().parent_path());
+			if (relative.empty() || relative == ".") {
+				LOG("ERROR: Could not locate the container for " + file.path().string(), HERE, "Maid");
 				return {};
 			}
-			relative_path = relative_path.substr(find_repo_in_path);
-			relative_path = relative_path.substr(repo.length() + 1);
+			auto container = where / relative;
+			for (int level = 0; level < matrioska_levels; ++level) container = container.parent_path();
 
-			//LOG("Relative path: " + relative_path, HERE, "Maid");
-
-			std::string dec = "_DEC";
-			std::filesystem::path fpspc((where / relative_path));
-
-			for (int m = 0; m < matrioska_levels; m++) {
-				fpspc = fpspc.parent_path();
+			auto name = container.filename().string();
+			if (name.size() <= std::string_view("_DEC").size()) {
+				LOG("ERROR: Invalid container directory: " + container.string(), HERE, "Maid");
+				return {};
 			}
-
-			auto fspc = fpspc.string();
-
-			LOG("FPSC: " + fspc, HERE, "Maid");
-
-			fspc = ReplaceLastOccurrence(fspc, "us", "US");
-			fspc = fspc.substr(0, fspc.length() - dec.length());
-			fspc += ".spc";
-
-			LOG("FPSC (2): " + fspc, HERE, "Maid");
-
-			fpspc = std::filesystem::path(fspc);
-
+			name.resize(name.size() - std::string_view("_DEC").size());
+			auto const fspc = (container.parent_path() / (ReplaceLastOccurrence(name, "us", "US") + ".spc")).string();
 
 			if (is_special) {
 				// Special assets: insert PNG into SRD, then SRD/SRDV into SPC immediately.
 				// These do not go through the normal batching pipeline.
 
-				if (Configuration::ConfigMap["FileOnDemand"]) {
-					if (!std::filesystem::exists(fspc)) {
-						if (!DownloadSPC(fspc, fspc)) return {};
-						if (!std::filesystem::exists(fspc)) {
-							fspc = fspc.substr(0, fspc.length() - fpspc.extension().string().length());
-							fspc += ".SPC";
+				if (source && !std::filesystem::exists(fspc) && !DownloadSPC(*source, where, fspc)) return {};
 
-							//LOG("FPSC (3): " + fspc, HERE, "Maid");
-						}
-					}
-				}
+				if (!CalculateSrd(current_dir, real_file, (fold / texture_srd).string()) ||
+					!CalculateSpc((fold / texture_srd).string(), current_dir, fspc) ||
+					!CalculateSpc((fold / texture_srdv).string(), current_dir, fspc)) return {};
 
-				// Use SrdTool to insert the .png in the .srd
-				CalculateSrd(current_dir, real_file, (fold / texture_srd).string());
-
-				// Use SpcTool to insert the .srd in the .spc
-				CalculateSpc((fold / texture_srd).string(), current_dir, fspc);
-
-				// Use SpcTool to insert the .srdv in the .spc
-				CalculateSpc((fold / texture_srdv).string(), current_dir, fspc);
-
-				if (Configuration::ConfigMap["FileOnDemand"]) {
-					continue;
-				}
 			}
 
 			std::string fspc_name = std::filesystem::path(fspc).filename().string();
@@ -617,7 +570,7 @@ namespace PC {
 	// Insert all SRDs/SRDVs belonging to a single SPC file.
 	// Avoid duplicate SRD insertions using a local cache.
 	
-	void CalculateAllEntriesSPC(std::vector<Common::FileStructure> const& entries) {
+	bool CalculateAllEntriesSPC(std::vector<Common::FileStructure> const& entries, DAIXProcess::Deadline deadline) {
 
 		std::filesystem::path const current_dir = std::filesystem::current_path();
 
@@ -636,57 +589,56 @@ namespace PC {
 
 			if (should_compile_srd) {
 				// Use SpcTool to insert the .srd in the .spc
-				CalculateSpc(srdname, current_dir, en.SPC_Filename);
+				if (!CalculateSpc(srdname, current_dir, en.SPC_Filename, deadline)) return false;
 				std::this_thread::sleep_for(std::chrono::milliseconds(10));
 				// Use SpcTool to insert the .srdv in the .spc
-				CalculateSpc(en.SRDV_Filename, current_dir, en.SPC_Filename);
+				if (!CalculateSpc(en.SRDV_Filename, current_dir, en.SPC_Filename, deadline)) return false;
 				std::this_thread::sleep_for(std::chrono::milliseconds(10));
 
 				std::string const sflname = en.SFL_Filename;
 				if (!sflname.empty()) {
 					// If flash.sfl is present in the folder with the texture.srd and .srdv, insert it into the SPC as well
-					CalculateSpc(en.SFL_Filename, current_dir, en.SPC_Filename);
+					if (!CalculateSpc(en.SFL_Filename, current_dir, en.SPC_Filename, deadline)) return false;
 					std::this_thread::sleep_for(std::chrono::milliseconds(10));
 				}
 
 				local_inserted_srds.push_back(srdname);
 			}
 		}
-		//std::cout << SPCCompiled << " SPCs" << std::endl;
-		++SPCCompiled;
+		return true;
 	}
 
 	// Insert all PNGs belonging to a single SRD file.
 	// SRDTool is invoked once per PNG.
 
-	void CalculateAllEntriesSRD(std::vector<Common::FileStructure> const& entries) {
+	bool CalculateAllEntriesSRD(std::vector<Common::FileStructure> const& entries, DAIXProcess::Deadline deadline) {
 
 		std::filesystem::path const current_dir = std::filesystem::current_path();
 
 		for (auto const& en : entries) {
 			// std::cout << en.ToArrowReport() << std::endl;
 			// Use SrdTool to insert the .png in the .srd
-			CalculateSrd(current_dir, en.PNG_ActualName, en.SRD_Filename);
+			if (!CalculateSrd(current_dir, en.PNG_ActualName, en.SRD_Filename, deadline)) return false;
 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
 		}
-		//std::cout << SRDCompiled << " SRDs" << std::endl;
-		++SRDCompiled;
+		return true;
 	}
 
 	bool CompileImages(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string> const& spc_list, std::vector<std::string> const& srd_list,
-		std::filesystem::path const& where, std::filesystem::path const& dgrv3path) {
+		std::filesystem::path const& where, std::filesystem::path const& dgrv3path,
+		std::optional<ImageAssets::DownloadSource> const& source) {
 
 		std::filesystem::path const current_dir = std::filesystem::current_path();
 
 		// Download missing SPCs instead of requiring the full repo.
 		// Critical for private cloud repos where cloning is not possible.
 
-		if (Configuration::ConfigMap["FileOnDemand"]) {
+		if (source) {
 			LOG("Downloading SPCs...", HERE, "Maid");
 
 			for (auto const& file : spc_list) {
 				if (!std::filesystem::exists(file)) {
-					if (!DownloadSPC(file, file)) return false;
+					if (!DownloadSPC(*source, where, file)) return false;
 				}
 			}
 		}
@@ -699,62 +651,12 @@ namespace PC {
 
 		Common::SplitType const split_SPC = SortEntriesBySPC(fs_vec, spc_list);
 
-		auto start_time = std::chrono::system_clock::now();
-
+		// Finish all SRDs before inserting them into their SPCs.
 		LOG("Calculating " + std::to_string(split_SRD.size()) + " SRDs...", HERE, "Maid");
-
-		// Compile SRDs first — SPCs depend on SRD output.
-
-		for (std::uint64_t en = 0; en < split_SRD.size(); ++en) {
-
-			if (Configuration::ConfigMap["MultithreadedCompilation"]) {
-				std::jthread{ &CalculateAllEntriesSRD, split_SRD[en] }.detach();
-			}
-			else {
-				CalculateAllEntriesSRD(split_SRD[en]);
-			}
-		}
-
-		// This whole block is just "wait for SRDs to compile"
-		if (Configuration::ConfigMap["MultithreadedCompilation"]) {
-			while (SRDCompiled < split_SRD.size()) {
-				auto const now = std::chrono::system_clock::now();
-				auto const diff = std::chrono::duration_cast<std::chrono::seconds>(now - start_time);
-				if (diff.count() > 300) {
-					LOG("ERROR: Too much time passed calculating SRDs!", HERE, "Maid");
-					return false;
-				}
-			}
-		}
-
-		start_time = std::chrono::system_clock::now();
+		if (!Maid::CompileContainers(split_SRD, std::chrono::seconds(300), CalculateAllEntriesSRD)) return false;
 
 		LOG("Calculating " + std::to_string(split_SPC.size()) + " SPCs...", HERE, "Maid");
-
-		// Compile SPCs after SRDs are finished.
-		// Each SPC group is processed in parallel if enabled.
-
-		for (std::uint64_t en = 0; en < split_SPC.size(); ++en) {
-
-			if (Configuration::ConfigMap["MultithreadedCompilation"]) {
-				std::jthread{ &CalculateAllEntriesSPC, split_SPC[en] }.detach();
-			}
-			else {
-				CalculateAllEntriesSPC(split_SPC[en]);
-			}
-		}
-
-		// Wait until all SPCs are compiled
-		if (Configuration::ConfigMap["MultithreadedCompilation"]) {
-			while (SPCCompiled < split_SPC.size()) {
-				auto const now = std::chrono::system_clock::now();
-				auto const diff = std::chrono::duration_cast<std::chrono::seconds>(now - start_time);
-				if (diff.count() > 1000) {
-					LOG("Too much time passed calculating SPCs!", HERE, "Maid");
-					return false;
-				}
-			}
-		}
+		if (!Maid::CompileContainers(split_SPC, std::chrono::seconds(1000), CalculateAllEntriesSPC)) return false;
 
 		LOG("Compiling special SPCs (a.k.a. MatrioSPCka)", HERE, "Maid");
 
@@ -774,20 +676,11 @@ namespace PC {
 
 			std::filesystem::path const goes_into_path = (where / goes_into);
 			std::string const goes_into_path_str = goes_into_path.string();
-			if (!std::filesystem::exists(goes_into_path)) {
-				// How the F do you go from (nil / "flash" / "adv" / "spcpack" / "chara_name_US.spc").string()) to the download URL?
-				if (!DownloadSPC(goes_into_path_str, goes_into_path_str) || !std::filesystem::exists(goes_into_path)) {
-					LOG("WARNING: Couldn't download the file: (" + goes_into + ") " + goes_into_path.string(), HERE, "Maid");
-					return false;
-				}
+			if (!std::filesystem::exists(goes_into_path) && (!source || !DownloadSPC(*source, where, goes_into_path))) {
+				LOG("ERROR: Missing target SPC: " + goes_into_path.string(), HERE, "Maid");
+				return false;
 			}
-
-			// Use SpcTool to insert the .spc in the .spc
-			// Remove the // later
-			CalculateSpc(cursed_file_path_str, current_dir, goes_into_path_str);
-			//std::cout << std::endl;
-			//std::cout << "Insert " << cursed_file_path_str << " into " << goes_into_path_str << std::endl;
-			//std::cout << std::endl;
+			if (!CalculateSpc(cursed_file_path_str, current_dir, goes_into_path_str)) return false;
 		}
 
 		LOG("Done!", HERE, "Maid");
@@ -923,175 +816,53 @@ namespace PC {
 		}
 	}
 
-	void CalculateSrd(std::filesystem::path const& srdtool_loc, std::string const& png, std::string const& srd) {
-
-		if (png.empty()) {
-			return;
-		}
-
-#ifdef _WIN32
-		std::string const ext = ".exe";
-#else
-		std::string const ext = "";
-#endif
-
-		std::filesystem::path const srdtool_path = srdtool_loc / ("SrdTool" + ext);
-
-#ifdef _WIN32
-		std::string const srd_command = "\"" + srdtool_path.string()  + "\" \"" + srd + "\" \"" + png + "\"";
-#else
-		std::string const srd_command = srdtool_path.string() + " \"" + srd + "\" \"" + png + "\"";
-#endif
-		//std::cout << "SRD Command: " << srd_command << std::endl;
-		if (Common::executeBatch(srd_command.c_str()) != 0) {
-			LOG("SRD command failed: " + srd_command, HERE, "Maid");
-		}
+	bool CalculateSrd(std::filesystem::path const& location, std::string const& png, std::string const& srd,
+		DAIXProcess::Deadline deadline) {
+		if (png.empty()) return true;
+		auto const tool = location / DAIXProcess::ExecutableName("SrdTool");
+		return Maid::RunCompiler(tool, {DAIXProcess::PathArgument(srd), DAIXProcess::PathArgument(png)}, srd, deadline);
 	}
 
-	void CalculateSpc(std::string const& srd, std::filesystem::path const& program, std::string const& spc_file) {
-
-		if (srd.empty()) {
-			return;
-		}
-
-#ifdef _WIN32
-		std::string const ext = ".exe";
-#else
-		std::string const ext = "";
-#endif
-
-		std::filesystem::path const spctool_path = program / ("SpcTool" + ext);
-
-		//std::cout << "In " << file_to_insert << ":" << std::endl;
-#ifdef _WIN32
-		std::string const spc_command = "\"" + spctool_path.string() + "\" \"" + spc_file + EncryptString("\" insert \"") + srd + "\"";
-#else
-		std::string const spc_command = spctool_path.string() + " \"" + spc_file + EncryptString("\" insert \"") + srd + "\"";
-#endif
-		//std::cout << "SPC Command: " << spc_command << std::endl;
-		if (Common::executeBatch(spc_command.c_str()) != 0) {
-			LOG("SPC command failed: " + spc_command, HERE, "Maid");
-		}
-		LOG("\n", HERE, "Maid");
+	bool CalculateSpc(std::string const& srd, std::filesystem::path const& location, std::string const& spc,
+		DAIXProcess::Deadline deadline) {
+		if (srd.empty()) return true;
+		auto const tool = location / DAIXProcess::ExecutableName("SpcTool");
+		return Maid::RunCompiler(tool, {DAIXProcess::PathArgument(spc), "insert", DAIXProcess::PathArgument(srd)}, spc, deadline);
 	}
 
-	bool DownloadSPC(std::string const& output_spc, std::string const& dl_repo_path) {
+	bool DownloadSPC(ImageAssets::DownloadSource const& source, std::filesystem::path const& root,
+		std::filesystem::path const& destination) {
+		auto const relative = DAIXFiles::RelativePath(root, destination);
+		if (relative.empty() || relative == ".") return false;
+		auto const name = ReplaceLastOccurrence(relative.stem().string(), "us", "US");
+		auto const uppercase_us = relative.parent_path() / (name + relative.extension().string());
+		auto uppercase_extension = uppercase_us;
+		uppercase_extension.replace_extension(".SPC");
+		std::vector<std::filesystem::path> candidates{uppercase_us};
+		if (uppercase_extension != uppercase_us) candidates.push_back(uppercase_extension);
+		if (relative != uppercase_us && relative != uppercase_extension) candidates.push_back(relative);
+		if (ImageAssets::DownloadAsset(source, root, destination, candidates)) return true;
 
-		std::string dl_output = output_spc;
-		std::string folder = dl_repo_path;
-
-		// Extract repo-relative path: find Cloud::dl_repo_name inside full path
-		std::size_t const findrepo = folder.find(Cloud::dl_repo_name);
-		if (findrepo == std::string::npos) {
-			LOG("ERROR: Invalid download repository: " + Cloud::dl_repo_name + " (couldn't be find inside " + folder + ")!", HERE, "Maid");
-			return false;
-		}
-
-		// Trim everything before repo name
-		folder = folder.substr(findrepo);
-		folder = folder.substr(Cloud::dl_repo_name.length() + 1);
-		//folder = std::regex_replace(folder, std::regex("\\"), "//");
-
-		std::replace(folder.begin(), folder.end(), '\\', '/');
-
-		// Fix lowercase "us" → uppercase "US" (game uses uppercase)
-		folder = ReplaceLastOccurrence(folder, "us", "US");
-		dl_output = ReplaceLastOccurrence(dl_output, "us", "US");
-
-		std::filesystem::path const output_parent = std::filesystem::path(output_spc).parent_path();
-		if (!output_parent.empty()) std::filesystem::create_directories(output_parent);
-
-		//std::cout << "Downloading: " << combined << std::endl;
-
-		std::string const url_base = "https://raw.githubusercontent.com/" + Cloud::DownloadRepoOwner() + "/" + Cloud::dl_repo_name + "/" + Cloud::dl_branch + "/";
-		std::string const original_folder = folder;
-		std::string const original_output = dl_output;
-		std::error_code remove_error;
-		std::filesystem::remove(dl_output, remove_error);
-		int download_status = GitAuth::RunCurl({ "--fail", "--silent", "--show-error", "--location", "--retry", "3", "--retry-delay", "1", "--create-dirs", "--output", dl_output, url_base + folder });
-		bool downloaded = download_status == 0 && std::filesystem::is_regular_file(dl_output);
-
-		// Some base repositories store these files with an uppercase SPC extension.
-		if (!downloaded) {
-			std::filesystem::remove(dl_output, remove_error);
-			folder = std::regex_replace(original_folder, std::regex("spc"), "SPC");
-			dl_output = std::regex_replace(original_output, std::regex("spc"), "SPC");
-			std::filesystem::remove(dl_output, remove_error);
-			download_status = GitAuth::RunCurl({ "--fail", "--silent", "--show-error", "--location", "--retry", "3", "--retry-delay", "1", "--create-dirs", "--output", dl_output, url_base + folder });
-			downloaded = download_status == 0 && std::filesystem::is_regular_file(dl_output);
-		}
-		if (!downloaded) {
-			LOG("ERROR: Couldn't download: " + folder, HERE, "Maid");
-			return false;
-		}
-
-		if (dl_output != output_spc) {
-			std::filesystem::copy_file(dl_output, output_spc, std::filesystem::copy_options::overwrite_existing);
-		}
-
-		// Mirror downloaded SPC into working folder (danganronpa_files_copy)
-
-		std::string selected_out = dl_output;
-		selected_out = std::regex_replace(selected_out, std::regex(Cloud::dl_repo_name), "danganronpa_files_copy");
-		std::string const selout = std::filesystem::path(selected_out).parent_path().string();
-		std::filesystem::create_directories(selout);
-		std::filesystem::copy_file(dl_output, selected_out, std::filesystem::copy_options::overwrite_existing);
-		return true;
+		LOG("ERROR: Could not download " + relative.string(), HERE, "Maid");
+		return false;
 	}
 
 	std::string ReplaceLastOccurrence(const std::string& str, const std::string& from, const std::string& to) {
 
-		auto const SplitString = [](std::string const& str, char delimiter) -> std::vector<std::string> {
-			std::vector<std::string> tokens;
-			std::stringstream ss(str);
-			std::string token;
-			while (std::getline(ss, token, delimiter)) {
-				tokens.push_back(token);
-			}
-			return tokens;
-		};
-
-		std::vector<std::string> parts = SplitString(str, '_');
-		int count_from = 0;
-
-		/*
-		for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
-			if (*it == from) {
-				count_from++;
-			}
-		}
-		*/
-
-		for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
-			if (*it == to) {
+		auto result = str;
+		auto end = result.size();
+		while (end > 0) {
+			auto const separator = result.rfind('_', end - 1);
+			auto const start = separator == std::string::npos ? 0 : separator + 1;
+			std::string_view const token(result.data() + start, end - start);
+			if (token == to) break;
+			if (token == from) {
+				result.replace(start, token.size(), to);
 				break;
 			}
-			if (*it != from) {
-				continue;
-			}
-
-			// HAS to be from in order to be here
-
-			it->replace(0, from.length(), to);
-			break;
-		}
-		std::string result;
-		for (const auto& part : parts) {
-			if (!result.empty()) {
-				result += '_';
-			}
-			result += part;
+			if (start == 0) break;
+			end = start - 1;
 		}
 		return result;
 	}
-
-	int main() {
-		std::string str = "this_is_a_test_string";
-		std::string from = "test";
-		std::string to = "example";
-		std::string result = ReplaceLastOccurrence(str, from, to);
-		std::cout << "Result: " << result << std::endl;
-		return 0;
-	}
-
 }

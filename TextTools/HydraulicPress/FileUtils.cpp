@@ -13,6 +13,7 @@
 // Used during script compilation to read variables and identify files requiring replacement.
 
 #include "FileUtils.h"
+#include "../Common/ScriptFiles.h"
 #include "StringUtils.h"
 #include "../Common/Config.h"
 #include <regex>
@@ -284,46 +285,8 @@ std::vector<std::string> FileUtils::GetFilesToSearch(std::filesystem::path const
 
 
 bool FileUtils::IsFileGood(std::string const& file) {
-
-	// If the file isn't a .txt, continue
-
-	if (!Common::StringContains(file, ".txt")) {
-		return false;
-	}
-
-	if (Common::StringContains(file, "_sha")) {
-		return false;
-	}
-	if (Common::StringContains(file, "_lines")) {
-		return false;
-	}
-	if (Common::StringContains(file, "README")) {
-		return false;
-	}
-	if (Common::StringContains(file, "LICENSE")) {
-		return false;
-	}
-	if (Common::StringContains(file, ".git")) {
-		return false;
-	}
-	if (Common::StringContains(file, "Baked")) {
-		return false;
-	}
-
-	if (Common::StringContains(file, ".pb")) {
-		return false;
-	}
-
-	if (file.empty()) {
-		return false;
-	}
-
-	// It can't be the file with the variables
-	if (Common::StringContains(file, EncryptString("vars_bak"))) {
-		return false;
-	}
-
-	return true;
+	return Common::StringContains(file, ".txt") && TextScripts::IsDataPath(file) &&
+		!Common::StringContains(file, ".pb") && !Common::StringContains(file, "vars_bak");
 }
 
 // Returns the folder name containing the given file.

@@ -16,10 +16,10 @@
 
 namespace Files {
 	std::vector<std::string> GetPercentages(fsys::path const& current_dir);
-	int IsSTDEqualSame(const std::string& p1, const std::string& p2);
-	bool IsInternallySame(const std::string& p1, const std::string& p2);
+	int IsSTDEqualSame(fsys::path const& p1, fsys::path const& p2);
 	void CopyRecursive(const fsys::path& src, const fsys::path& target);
-	void CopyFilesWithFilter(const fsys::path& cur, const fsys::path& src, const fsys::path& target, std::string const& filetype, bool recursive);
+	std::size_t CopyFilesWithFilter(fsys::path const& src, fsys::path const& target,
+		std::string const& filetype, bool recursive);
 	fsys::path AppendFolder(fsys::path const& mypath, std::string const& str);
 	void DeleteFolder(std::string const& folder);
 	bool CheckDifferent(fsys::path const& build_fd, std::vector<std::string> const& files_vec);

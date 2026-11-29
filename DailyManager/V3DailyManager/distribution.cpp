@@ -32,24 +32,21 @@
 #include <stdexcept>
 
 #include "files.h"
+#include "../../Shared/Strings.h"
 
 #include "process.h"
 
 namespace Distribution {
-	std::string Lowercase(std::string value) {
-		std::transform(value.begin(), value.end(), value.begin(),
-			[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-		return value;
-	}
+	using DAIXStrings::LowerAscii;
 
 	bool HasPathComponent(fsys::path const& path, std::string const& expected) {
 		for (auto const& component : path) {
-			if (Lowercase(component.string()) == expected) return true;
+			if (LowerAscii(component.string()) == expected) return true;
 		}
 		return false;
 	}
 
-	void CopyOptionalSpcFiles(fsys::path const& current_dir, fsys::path const& source,
+	void CopyOptionalSpcFiles(fsys::path const& source,
 		fsys::path const& destination) {
 		if (!fsys::exists(source)) {
 			std::cout << "No modified SPC output in " << source << std::endl;
@@ -59,7 +56,7 @@ namespace Distribution {
 			throw fsys::filesystem_error("Modified SPC source is not a directory", source,
 				std::make_error_code(std::errc::not_a_directory));
 		}
-		Files::CopyFilesWithFilter(current_dir, source, destination, ".spc", true);
+		Files::CopyFilesWithFilter(source, destination, ".spc", true);
 	}
 
 	// DeleteUnneededPlatforms()
@@ -108,23 +105,6 @@ namespace Distribution {
 		}
 	}
 
-	std::size_t CopyUpsTree(fsys::path const& source, fsys::path const& destination) {
-		std::size_t copied = 0;
-		for (auto const& entry : fsys::recursive_directory_iterator(source)) {
-			if (!entry.is_regular_file()) continue;
-			std::string const extension = Lowercase(entry.path().extension().string());
-			if (extension != ".ups") continue;
-			fsys::path const target = destination / fsys::relative(entry.path(), source);
-			fsys::create_directories(target.parent_path());
-			fsys::copy_file(entry.path(), target, fsys::copy_options::overwrite_existing);
-			if (!fsys::is_regular_file(target)) {
-				throw fsys::filesystem_error("UPS distribution copy did not produce a file", entry.path(), target,
-					std::make_error_code(std::errc::io_error));
-			}
-			++copied;
-		}
-		return copied;
-	}
 
 	// DistributeFiles()
 	// This is the core of DAILY’s distribution logic.
@@ -253,11 +233,11 @@ namespace Distribution {
 
 		if (!no_text) {
 			for (auto const& file : fsys::recursive_directory_iterator(distribution)) {
-				std::string const extension = Lowercase(file.path().extension().string());
+				std::string const extension = LowerAscii(file.path().extension().string());
 				if (file.is_regular_file() && extension == ".ups") {
-					std::string const filename = Lowercase(file.path().filename().string());
+					std::string const filename = LowerAscii(file.path().filename().string());
 					bool const blacklisted = std::any_of(files_blacklist.begin(), files_blacklist.end(), [&](std::string const& entry) {
-						return Lowercase(entry) == filename;
+						return LowerAscii(entry) == filename;
 					});
 					if (!blacklisted) files_vec.push_back(file.path());
 					else std::cout << "Ignoring file found in blacklist: " << file.path() << std::endl;
@@ -353,8 +333,8 @@ namespace Distribution {
 				std::string const ups_fn = fn.substr(0, fn.length() - fsys::path(file).extension().string().length()) + ".ups";
 				std::string src{};
 
-				std::string const normalized_name = Lowercase(fn);
-				std::string const normalized_extension = Lowercase(fsys::path(file).extension().string());
+				std::string const normalized_name = LowerAscii(fn);
+				std::string const normalized_extension = LowerAscii(fsys::path(file).extension().string());
 				bool const is_trial_file = normalized_extension == ".ups" &&
 					(normalized_name.find("hanron_") != std::string::npos ||
 					 normalized_name.find("kokoronpa_08_") != std::string::npos ||
@@ -364,7 +344,7 @@ namespace Distribution {
 
 				bool is_i18n = false;
 				for (auto const& component : fsys::relative(file, dist_base)) {
-					is_i18n |= Lowercase(component.string()) == "i18n";
+					is_i18n |= LowerAscii(component.string()) == "i18n";
 				}
 				if (is_i18n) {
 					if (uses_unity) {
@@ -491,7 +471,7 @@ namespace Distribution {
 		if (p != Platform::PC && p != Platform::Xbox) {
 			// If not PC and Xbox
 			if (!no_gfx) {
-				std::size_t const gfx_patches = CopyUpsTree(img_dir, build_platform);
+				std::size_t const gfx_patches = Files::CopyFilesWithFilter(img_dir, build_platform, ".ups", true);
 				std::cout << "(Switch) Distributed " << gfx_patches << " graphics UPS file(s)." << std::endl;
 				std::cout << "(Switch) GFX: Done!" << std::endl;
 			}
@@ -506,14 +486,14 @@ namespace Distribution {
 		else {
 			// If PC or Xbox
 			if (!no_gfx) {
-				std::size_t const gfx_patches = CopyUpsTree(img_dir, build_platform);
+				std::size_t const gfx_patches = Files::CopyFilesWithFilter(img_dir, build_platform, ".ups", true);
 				std::cout << "(PC/Xbox) Distributed " << gfx_patches << " graphics UPS file(s)." << std::endl;
 
 				std::cout << "(PC/Xbox) GFX: Done!" << std::endl;
 			}
 
 			if (!no_font) {
-				std::size_t const font_patches = CopyUpsTree(font_dir, build_platform);
+				std::size_t const font_patches = Files::CopyFilesWithFilter(font_dir, build_platform, ".ups", true);
 				std::cout << "(PC/Xbox) Distributed " << font_patches << " font UPS file(s)." << std::endl;
 				std::cout << "(PC/Xbox) Fonts: Done!" << std::endl;
 			}
@@ -526,13 +506,13 @@ namespace Distribution {
 
 		if (!no_cloud) {
 			// Copy the .txt files from the current folder to DGRV3-Daily(-Private)-Log
-			Files::CopyFilesWithFilter(cur, cur, copy_log_to / platform_name, ".txt", false);
+			Files::CopyFilesWithFilter(cur, copy_log_to / platform_name, ".txt", false);
 
 			// Copy the .txt files from ModifiedFiles to DGRV3-Daily(-Private)-SPC
 			fsys::path const spc_target = copy_spc_to / fsys::relative(build_platform, build_fd);
-			if (!no_text) CopyOptionalSpcFiles(cur, find_spc, spc_target);
-			if (!no_gfx) CopyOptionalSpcFiles(cur, find_spc_gfx, spc_target);
-			if (!no_font && p != Platform::Switch) CopyOptionalSpcFiles(cur, find_spc_font, spc_target);
+			if (!no_text) CopyOptionalSpcFiles(find_spc, spc_target);
+			if (!no_gfx) CopyOptionalSpcFiles(find_spc_gfx, spc_target);
+			if (!no_font && p != Platform::Switch) CopyOptionalSpcFiles(find_spc_font, spc_target);
 		}
 
 		std::cout << "Renaming folders" << std::endl;

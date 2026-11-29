@@ -14,6 +14,7 @@
 
 #include "Electrohammer.h"
 #include "../Common/Common.h"
+#include "../Common/ScriptFiles.h"
 
 namespace EntryMG {
 
@@ -33,7 +34,9 @@ namespace EntryMG {
 		virtual compl Entry() = default;
 	};
 
-	constexpr static const std::uint64_t SpcFiles = 14;
+	using TextScripts::folders;
+
+	constexpr static std::size_t SpcFiles = folders.size();
 
 	// Has to be down here
 	using SplitType = std::array<std::vector<Entry>, SpcFiles>;
@@ -50,25 +53,6 @@ namespace EntryMG {
 		// Remove this when the issue gets fixed (or if we're not using StxTool anymore):
 		
 		//"A-CharacterName",
-	};
-
-	// Folders
-	static std::array<const char*, 14> const folders {
-
-		"test",
-		"subroutine",
-		"prologue",
-		"MapObjName",
-		"game_resident",
-		"gallery",
-		"epilogue",
-		"chapter6",
-		"chapter5",
-		"chapter4",
-		"chapter3",
-		"chapter2",
-		"chapter1",
-		"ainori",
 	};
 
 	// FTI = files to insert?

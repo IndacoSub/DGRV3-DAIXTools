@@ -33,41 +33,19 @@
 
 #include "../Common/Common.h"
 #include "../Common/Config.h"
+#include "../Common/TrialAssets.h"
+#include "../../Shared/Ups.h"
 #include <set>
 
-// Remove quotes (why?)
-// Remove leading/trailing quotes from a string.
-// Used to sanitize paths before passing them to external tools.
-
-inline auto strip_quotes = [](std::string s) -> std::string {
-	if (!s.empty() && s.front() == '"' && s.back() == '"' && s.size() >= 2) {
-		s = s.substr(1, s.size() - 2);
+namespace {
+	bool CreateUPSPatch(std::filesystem::path const& ups, std::filesystem::path const& base,
+		std::filesystem::path const& modified, std::filesystem::path const& output) {
+		auto const failure = DAIXUps::CreateDiff(ups, base, modified, output);
+		if (failure.empty()) return true;
+		LOG("ERROR: " + failure, HERE, "WhiteSheet");
+		return false;
 	}
-	while (s.length() > 1 && s.starts_with("\"")) {
-		s = s.substr(1);
-	}
-	while (s.length() > 1 && s.ends_with("\"")) {
-		s.pop_back();
-	}
-	return s;
-};
-
-// Wrap in quotes
-// Wrap a string in quotes exactly once.
-// Required for safe command-line arguments.
-
-
-inline auto quote_wrap = [](std::string s) -> std::string {
-	if (!s.empty() && s.front() == '"' && s.back() == '"') {
-		s = s.substr(1, s.size() - 2); // remove existing quotes
-	}
-	return '"' + s + '"';
-};
-
-inline bool CreateUPSPatch(
-	std::filesystem::path const& ups,
-	std::filesystem::path const& base, std::filesystem::path const& modified, std::filesystem::path const& outname);
-
+}
 
 int main(int argc, char* argv[]) {
 
@@ -152,9 +130,7 @@ int main(int argc, char* argv[]) {
 			*/
 			auto j = file.path().string();
 
-			bool const is_trial_file =
-				(j.contains(".spc") || j.contains(".SPC")) &&
-				(j.contains("hanron_") || j.contains("kokoronpa_08_") || j.contains("nico_06_") || j.contains("nonstop_") || j.contains("panic_"));
+			bool const is_trial_file = TextTrial::IsTrialAsset(j);
 
 			// Why are we... ignoring trial files? I don't know 
 			// Perhaps because they're too small, and we have issues checking whether or not the UPS patching failed
@@ -208,9 +184,7 @@ int main(int argc, char* argv[]) {
 			// These files do not appear in different_part2.txt and cannot be auto-detected,
 			// so they are hardcoded here.
 
-			bool const is_trial_file =
-				(j.contains(".spc") || j.contains(".SPC")) &&
-				(j.contains("hanron_") || j.contains("kokoronpa_08_") || j.contains("nico_06_") || j.contains("nonstop_") || j.contains("panic_"));
+			bool const is_trial_file = TextTrial::IsTrialAsset(j);
 
 			if (is_trial_file) {
 				continue;
@@ -280,7 +254,16 @@ int main(int argc, char* argv[]) {
 	std::string line{};
 	// Read a specific file that contains a list of different SPCs
 	while (std::getline(in, line)) {
-		std::filesystem::path const p = std::filesystem::path(line);
+		if (!line.empty() && line.back() == '\r') line.pop_back();
+		if (line.empty()) continue;
+		std::filesystem::path p(line);
+		if (line.front() == '"') {
+			std::istringstream entry(line);
+			if (!(entry >> p)) {
+				LOG("ERROR: Invalid path in different_part2.txt", HERE, "WhiteSheet");
+				return EXIT_FAILURE;
+			}
+		}
 		std::error_code ec;
 		if (std::filesystem::is_directory(p, ec)) {
 			continue;
@@ -326,96 +309,33 @@ int main(int argc, char* argv[]) {
 		}
 	}
 
-	// For each modified SPC:
-	// - Compute base file (xxx_normal.spc)
-	// - Compute output UPS filename (xxx_patch.ups)
-	// - Call CreateUPSPatch()
+	for (auto const& name : different_spcs) {
+		std::filesystem::path const modified(name);
+		auto extension = DAIXStrings::LowerAscii(modified.extension().string());
+		if (extension == ".ups" || extension.find("_patch") != std::string::npos ||
+			extension.find("_sha") != std::string::npos) continue;
 
-
-	for (auto const& j : different_spcs) {
-
-		// Directories were already filtered before
-
-		// Some SPCs may use uppercase extensions (.SPC).
-		// Check for both lowercase and uppercase base filenames.
-
-		std::string input_format = std::filesystem::path(j).extension().string();
-		std::transform(input_format.begin(), input_format.end(), input_format.begin(),
-			[](unsigned char c) { return std::tolower(c); });
-
-		if (input_format.contains(".ups") || input_format.contains("_patch") || input_format.contains("_sha")) {
-			continue;
-		}
-
-		std::string const output_format = ".ups";
-
-		auto const& modified = std::filesystem::path(strip_quotes(j));
-		auto mod_ext = modified.extension().string();
-
-		auto const& outname = std::filesystem::path(strip_quotes(
-			strip_quotes(modified.string().substr(0, modified.string().length() - modified.extension().string().length())) + "_patch" + output_format
-		));
-		auto const& base = std::filesystem::path(strip_quotes(
-			strip_quotes(modified.string().substr(0, modified.string().length() - modified.extension().string().length())) + "_normal" + input_format
-		));
-
-		std::transform(input_format.begin(), input_format.end(), input_format.begin(),
-			[](unsigned char c) { return std::toupper(c); });
-
+		auto const stem = modified.parent_path() / modified.stem();
+		auto output = stem;
+		output += "_patch.ups";
+		auto base = stem;
+		base += "_normal" + extension;
 		if (!std::filesystem::exists(base)) {
-			LOG("WARNING: Base does not exist: \"" + base.string() + "\"", HERE, "WhiteSheet");
-
-			auto const& base2 = std::filesystem::path(strip_quotes(
-				strip_quotes(modified.string().substr(modified.string().length() - modified.extension().string().length())) + "_normal" + input_format
-			));
-			if (std::filesystem::exists(base2)) {
-				LOG("Base *does* exist with uppercase extension, though", HERE, "WhiteSheet");
-			}
+			std::transform(extension.begin(), extension.end(), extension.begin(),
+				[](unsigned char c) { return static_cast<char>(std::toupper(c)); });
+			base = stem;
+			base += "_normal" + extension;
 		}
-
-		if (!std::filesystem::exists(modified)) {
-			LOG("WARNING: Modified does not exist: \"" + modified.string() + "\"", HERE, "WhiteSheet");
-		}
-
-		CreateUPSPatch(ups, base, modified, outname);
+		if (!CreateUPSPatch(ups, base, modified, output)) return EXIT_FAILURE;
 	}
 
-	// I F*****NG REMEMBER NOW.
-	// WE ARE USING THE FRENCH FILES BECAUSE THEY HAVE BETTER TEXT POSITIONING IN THE DEBATES	
-
-	// Generate UPS patches for trial SPCs (English → French).
-	// These are special-case files not covered by different_part2.txt.
-
-	// Generate UPS patches for trial SPCs (English → French).
-	// These files are not auto-detected and must be hardcoded.
-
-	{
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "hanron_01_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "hanron_01_FR.spc"), std::filesystem::path(distr / "wrd_data" / "hanron_01_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "hanron_02_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "hanron_02_FR.spc"), std::filesystem::path(distr / "wrd_data" / "hanron_02_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "hanron_03_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "hanron_03_FR.spc"), std::filesystem::path(distr / "wrd_data" / "hanron_03_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "hanron_04_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "hanron_04_FR.spc"), std::filesystem::path(distr / "wrd_data" / "hanron_04_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "hanron_05_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "hanron_05_FR.spc"), std::filesystem::path(distr / "wrd_data" / "hanron_05_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "hanron_06_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "hanron_06_FR.spc"), std::filesystem::path(distr / "wrd_data" / "hanron_06_US_patch.ups"));
-
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "kokoronpa_08_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "kokoronpa_08_FR.spc"), std::filesystem::path(distr / "wrd_data" / "kokoronpa_08_US_patch.ups"));
-
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "nico_06_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "nico_06_FR.spc"), std::filesystem::path(distr / "wrd_data" / "nico_06_US_patch.ups"));
-
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "nonstop_01_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "nonstop_01_FR.spc"), std::filesystem::path(distr / "wrd_data" / "nonstop_01_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "nonstop_02_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "nonstop_02_FR.spc"), std::filesystem::path(distr / "wrd_data" / "nonstop_02_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "nonstop_03_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "nonstop_03_FR.spc"), std::filesystem::path(distr / "wrd_data" / "nonstop_03_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "nonstop_04_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "nonstop_04_FR.spc"), std::filesystem::path(distr / "wrd_data" / "nonstop_04_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "nonstop_05_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "nonstop_05_FR.spc"), std::filesystem::path(distr / "wrd_data" / "nonstop_05_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "nonstop_06_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "nonstop_06_FR.spc"), std::filesystem::path(distr / "wrd_data" / "nonstop_06_US_patch.ups"));
-
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "panic_01_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "panic_01_FR.spc"), std::filesystem::path(distr / "wrd_data" / "panic_01_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "panic_02_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "panic_02_FR.spc"), std::filesystem::path(distr / "wrd_data" / "panic_02_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "panic_03_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "panic_03_FR.spc"), std::filesystem::path(distr / "wrd_data" / "panic_03_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "panic_04_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "panic_04_FR.spc"), std::filesystem::path(distr / "wrd_data" / "panic_04_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "panic_05_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "panic_05_FR.spc"), std::filesystem::path(distr / "wrd_data" / "panic_05_US_patch.ups"));
-		CreateUPSPatch(ups, std::filesystem::path(where / "trial_english_extracted" / "panic_06_US.spc"), std::filesystem::path(where / "trial_french_extracted" / "panic_06_FR.spc"), std::filesystem::path(distr / "wrd_data" / "panic_06_US_patch.ups"));
+	for (auto const name : TextTrial::stems) {
+		std::string const stem(name);
+		if (!CreateUPSPatch(ups,
+			where / "trial_english_extracted" / (stem + "_US.spc"),
+			where / "trial_french_extracted" / (stem + "_FR.spc"),
+			distr / "wrd_data" / (stem + "_US_patch.ups"))) return EXIT_FAILURE;
 	}
-
 
 	std::vector<std::string> todelete{};
 	// Delete everything except *valid* UPS
@@ -469,45 +389,3 @@ int main(int argc, char* argv[]) {
 }
 
 // Invoke the UPS diff tool to generate a patch:
-// ups diff --base <file> --modified <file> --output <file>
-// Deletes output if the UPS tool fails.
-
-bool CreateUPSPatch(
-	std::filesystem::path const& ups,
-	std::filesystem::path const& base, std::filesystem::path const& modified, std::filesystem::path const& outname) {
-
-	if (outname.empty()) {
-		LOG("Outname is empty", HERE, "WhiteSheet");
-		return false;
-	}
-
-	try {
-		std::filesystem::create_directories(outname.parent_path());
-	}
-	catch (std::filesystem::filesystem_error ec) {
-		LOG("Error when creating directories: " + std::string{ ec.what() }, HERE, "WhiteSheet");
-	}
-
-	// Build the UPS diff command: ups diff --base <file> --modified <file> --output <file>
-
-	std::string const& command =
-		quote_wrap(strip_quotes(ups.string())) +
-		" diff --base " + quote_wrap(strip_quotes(base.string())) +
-		" --modified " + quote_wrap(strip_quotes(modified.string())) +
-		" --output " + quote_wrap(strip_quotes(outname.string()));
-
-	if (Common::executeBatch(command.c_str()) != 0) {
-		LOG("ERROR: Command failed: " + command, HERE, "WhiteSheet");
-		if (std::filesystem::exists(outname)) {
-			try {
-				// If UPS tool fails, delete the output file to avoid leaving corrupted patches.
-				std::filesystem::remove(outname);
-			}
-			catch (std::filesystem::filesystem_error ec) {
-				LOG("Failed at deleting (probably) broken PB: " + outname.string() + " - " + std::string{ ec.what() }, HERE, "WhiteSheet");
-			}
-		}
-		return false;
-	}
-	return true;
-}

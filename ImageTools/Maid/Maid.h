@@ -33,9 +33,11 @@
 #include <iostream>
 #include <fstream>
 #include <filesystem>
+#include <chrono>
 
 #include "../Common/Config.h"
 #include "../Common/Common.h"
+#include "../../Shared/Workers.h"
 
 namespace Common {
 	
@@ -98,4 +100,26 @@ namespace Common {
 	// SplitType groups FileStructure entries by their target container.
 	// Used for multithreaded SRD/SPC/AB compilation.
 	using SplitType = std::vector<std::vector<FileStructure>>;
+}
+
+namespace Maid {
+	template<class Work>
+	bool CompileContainers(Common::SplitType const& groups, std::chrono::seconds time_limit, Work work) {
+		bool const parallel = Configuration::ConfigMap.at("MultithreadedCompilation");
+		DAIXProcess::Deadline deadline;
+		if (parallel) deadline = std::chrono::steady_clock::now() + time_limit;
+		return DAIXWorkers::Run(groups.size(), parallel ? 4 : 1,
+			[&](std::size_t index) { return work(groups[index], deadline); },
+			[](char const* error) { LOG(std::string("ERROR: Compilation worker failed: ") + error, HERE, "Maid"); });
+	}
+
+	inline bool RunCompiler(std::filesystem::path const& tool, std::vector<std::string> const& arguments,
+		std::string const& target, DAIXProcess::Deadline deadline) {
+		DAIXProcess::Options options;
+		options.deadline = deadline;
+		int const status = DAIXProcess::RunProgram(tool, arguments, options);
+		if (status == 0) return true;
+		LOG("ERROR: " + tool.filename().string() + " failed for " + target + " (status " + std::to_string(status) + ").", HERE, "Maid");
+		return false;
+	}
 }

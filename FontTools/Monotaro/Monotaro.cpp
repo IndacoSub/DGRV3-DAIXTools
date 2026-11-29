@@ -95,31 +95,11 @@ int main(int argc, char* argv[]) {
 }
 
 bool Clone(std::string const& repo, std::string const& repo_url, bool const& beta, std::vector<std::string> const& blacklist) {
-
-	// Get the current git version
-	if (!VGit::GetGitVersion()) return false;
-
-	// Clones the main branch
-	if (!VGit::CloneRepositoryMain(repo_url) || !std::filesystem::is_directory(repo)) return false;
-
-	// If we want to use beta stuff
-	if (beta) {
-		// Clone beta branches if enabled.
-		// CloneBeta() handles branch enumeration, filtering, and cloning.
-		// Returns false if any beta branch fails to clone.
-
-		if (!VGitUtils::CloneBeta(true, repo, repo_url, blacklist)) {
-			// If beta failed
-			LOG("\n", HERE, "Monotaro");
-			LOG("ERROR: The repository couldn't be cloned successfully!", HERE, "Monotaro");
-			LOG("\n", HERE, "Monotaro");
-
-			// Save to file that it failed, so that we may exit early
-			VGitUtils::SaveToFile("vgit_failed.txt", ":(");
-
-			return false;
-		}
+	using Result = VGitUtils::CloneResult;
+	auto const result = VGitUtils::CloneRepository(std::filesystem::current_path(), repo, repo_url, beta, blacklist);
+	if (result == Result::BetaFailed) {
+		LOG("The repository couldn't be cloned successfully!", HERE, "Monotaro");
+		VGitUtils::SaveToFile("vgit_failed.txt", ":(");
 	}
-
-	return true;
+	return result == Result::Success;
 }

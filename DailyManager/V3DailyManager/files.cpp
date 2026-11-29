@@ -24,6 +24,8 @@
 
 
 #include "files.h"
+#include "../../Shared/Files.h"
+#include "../../Shared/Strings.h"
 
 #include <array>
 #include <fstream>
@@ -131,90 +133,37 @@ namespace Files {
 	//
 	// Used by DAILY to detect whether .ups files have changed.
 
-	int IsSTDEqualSame(const std::string& p1, const std::string& p2) {
-		std::ifstream f1(p1, std::ifstream::binary | std::ifstream::ate);
-		std::ifstream f2(p2, std::ifstream::binary | std::ifstream::ate);
+	int IsSTDEqualSame(fsys::path const& p1, fsys::path const& p2) {
+		std::ifstream first(p1, std::ios::binary | std::ios::ate);
+		std::ifstream second(p2, std::ios::binary | std::ios::ate);
+		auto remaining = static_cast<std::streamoff>(first.tellg());
+		auto const second_size = static_cast<std::streamoff>(second.tellg());
+		if (remaining < 0 || second_size < 0) return -1;
+		if (remaining != second_size) return -2;
+		if (!first.seekg(0) || !second.seekg(0)) return -1;
 
-		if (f1.fail() || f2.fail()) {
-			return -1; //file problem
+		std::array<char, 32 * 1024> left;
+		std::array<char, 32 * 1024> right;
+		while (remaining > 0) {
+			auto const count = (std::min)(remaining, static_cast<std::streamoff>(left.size()));
+			if (!first.read(left.data(), count) || !second.read(right.data(), count)) return -1;
+			if (!std::equal(left.begin(), left.begin() + count, right.begin())) return 1;
+			remaining -= count;
 		}
-
-		if (f1.tellg() != f2.tellg()) {
-			return -2; //size mismatch
-		}
-
-		//seek back to beginning and use std::equal to compare contents
-		f1.seekg(0, std::ifstream::beg);
-		f2.seekg(0, std::ifstream::beg);
-		return std::equal(std::istreambuf_iterator<char>(f1.rdbuf()),
-			std::istreambuf_iterator<char>(),
-			std::istreambuf_iterator<char>(f2.rdbuf())) ? 0 : 1;
+		return 0;
 	}
 
-	// IsInternallySame()
-	// Loads both files fully into memory and compares their contents.
-	//
-	// Used as a fallback when IsSTDEqualSame() is inconclusive.
-
-	bool IsInternallySame(const std::string& p1, const std::string& p2) {
-
-		std::ifstream t(p1, std::ios::in | std::ios::binary);
-		if (!t.good()) {
-			return false;
-		}
-		std::string const str((std::istreambuf_iterator<char>(t)),
-			std::istreambuf_iterator<char>());
-		t.close();
-
-		std::ifstream t2(p2, std::ios::in | std::ios::binary);
-		if (!t2.good()) {
-			return false;
-		}
-		std::string const str2((std::istreambuf_iterator<char>(t2)),
-			std::istreambuf_iterator<char>());
-		t2.close();
-
-		return str.length() == str2.length() && str == str2;
-	}
-
-	// Recursively copies all files and folders from src to target and overwrites existing files in target.
-	//
-	// DAILY uses this for copying Baked text files and other build artifacts.
-
-	void CopyRecursive(const fsys::path& src, const fsys::path& target) {
-
+	void CopyRecursive(fsys::path const& src, fsys::path const& target) {
 		std::cout << "Copying Baked..." << std::endl;
-		if (!fsys::is_directory(src)) {
-			throw fsys::filesystem_error("Copy source is not a directory", src, std::make_error_code(std::errc::not_a_directory));
+		std::error_code error;
+		if (!DAIXFiles::CopyDirectory(src, target, error)) {
+			throw fsys::filesystem_error("Could not copy directory", src, target, error);
 		}
-		if (fsys::exists(target) && !fsys::is_directory(target)) {
-			throw fsys::filesystem_error("Copy destination is not a directory", target, std::make_error_code(std::errc::not_a_directory));
-		}
-		fsys::create_directories(target);
-		fsys::copy(src, target, fsys::copy_options::overwrite_existing | fsys::copy_options::recursive);
 		std::cout << "Done copying." << std::endl;
 	}
 
-	// CopyFilesWithFilter()
-	// Copies only files matching a specific extension (e.g., ".ups", ".txt").
-	//
-	// Features:
-	//   • Supports recursive and non‑recursive modes
-	//   • Preserves relative folder structure
-	//   • Converts extension to uppercase for case‑insensitive matching
-	//
-	// DAILY uses this to copy:
-	//   • ModifiedFiles → Daily SPC repo
-	//   • Baked → Daily Text repo
-	//   • Logs → Daily Log repo
-
-	void CopyFilesWithFilter(const fsys::path& cur,
-		const fsys::path& src,
-		const fsys::path& target,
-		std::string const& filetype,
-		bool recursive)
-	{
-		(void)cur;
+	std::size_t CopyFilesWithFilter(fsys::path const& src, fsys::path const& target,
+		std::string const& filetype, bool recursive) {
 		if (!fsys::is_directory(src)) {
 			throw fsys::filesystem_error("Copy source is not a directory", src, std::make_error_code(std::errc::not_a_directory));
 		}
@@ -223,43 +172,27 @@ namespace Files {
 		}
 		fsys::create_directories(target);
 
-		auto uppercase_ext = filetype;
-		std::transform(uppercase_ext.begin(), uppercase_ext.end(), uppercase_ext.begin(),
-			[](char s) { return std::toupper(static_cast<unsigned char>(s)); });
-
-		auto copy_one = [&](fsys::directory_entry const& entry) {
-			std::string extension = entry.path().extension().string();
-			std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-			if (extension != uppercase_ext) return;
-			fsys::path const relative = fsys::relative(entry.path(), src);
-			fsys::path const destination = target / relative;
+		auto const wanted_extension = DAIXStrings::LowerAscii(filetype);
+		std::size_t copied = 0;
+		auto const copy_one = [&](fsys::directory_entry const& entry) {
+			if (!entry.is_regular_file() || DAIXStrings::LowerAscii(entry.path().extension().string()) != wanted_extension) return;
+			auto const destination = target / entry.path().lexically_relative(src);
 			fsys::create_directories(destination.parent_path());
 			fsys::copy_file(entry.path(), destination, fsys::copy_options::overwrite_existing);
 			if (!fsys::is_regular_file(destination)) {
 				throw fsys::filesystem_error("Copy did not produce a file", entry.path(), destination, std::make_error_code(std::errc::io_error));
 			}
+			++copied;
 		};
 
-		std::size_t copied = 0;
 		if (recursive) {
-			for (auto const& entry : fsys::recursive_directory_iterator(src)) {
-				if (entry.is_regular_file()) {
-					std::string extension = entry.path().extension().string();
-					std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-					if (extension == uppercase_ext) { copy_one(entry); ++copied; }
-				}
-			}
+			for (auto const& entry : fsys::recursive_directory_iterator(src)) copy_one(entry);
 		}
 		else {
-			for (auto const& entry : fsys::directory_iterator(src)) {
-				if (entry.is_regular_file()) {
-					std::string extension = entry.path().extension().string();
-					std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) { return static_cast<char>(std::toupper(c)); });
-					if (extension == uppercase_ext) { copy_one(entry); ++copied; }
-				}
-			}
+			for (auto const& entry : fsys::directory_iterator(src)) copy_one(entry);
 		}
-		std::cout << "CopyFilesWithFilter copied " << copied << " " << filetype << " file(s) to " << target << std::endl;
+		std::cout << "Copied " << copied << " " << filetype << " file(s) to " << target << std::endl;
+		return copied;
 	}
 
 	// AppendFolder()
@@ -296,9 +229,9 @@ namespace Files {
 	//   • Raw folder = build_fd / "Raw"
 	//   • For each .ups file:
 	//       - Check if Raw version exists
-	//       - Compare using IsSTDEqualSame() and IsInternallySame()
+	//       - Compare the file sizes and contents
 	//       - If ANY file differs → DAILY must rebuild
-	//   • Always overwrite Raw with the new file
+	//   • Compare without modifying Raw
 	//
 	// Returns:
 	//   true  → at least one file is different (build required)
@@ -324,7 +257,7 @@ namespace Files {
 				has_changes = true;
 				continue;
 			}
-			int const comparison = IsSTDEqualSame(source.string(), previous.string());
+			int const comparison = IsSTDEqualSame(source, previous);
 			if (comparison == -1) {
 				throw fsys::filesystem_error("Could not read files during incremental comparison", source, previous,
 					std::make_error_code(std::errc::io_error));

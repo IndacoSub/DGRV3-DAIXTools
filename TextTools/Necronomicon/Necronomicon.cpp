@@ -29,6 +29,7 @@
 #include "calc_sha.h"
 
 #include "../Common/Common.h"
+#include "../Common/ScriptFiles.h"
 #include "../Common/Config.h"
 
 // Stores the SHA results for a single file comparison.
@@ -49,31 +50,12 @@ struct HashTemp {
 	}
 };
 
-std::string ReplaceWithEnglish(std::string const& str, std::string const repo, std::string const repo_en);
 bool DidSaveSha(std::filesystem::directory_entry const& file, bool const& ispart2);
 bool CalculateSome(std::filesystem::path const& dgrv3path, std::filesystem::path const& dgrv3path_en,
-	std::string const& repo, std::string const& repo_en,
 	std::vector<std::uint64_t>& different_indexes, std::vector<std::string>& different);
 bool DoPart2(std::filesystem::path const& current_dir);
-bool PerformChecks(std::string const& file_str);
 
-std::vector<std::string> const static folders{
-
-	EncryptString("test"),
-	EncryptString("subroutine"),
-	EncryptString("prologue"),
-	EncryptString("MapObjName"),
-	EncryptString("game_resident"),
-	EncryptString("gallery"),
-	EncryptString("epilogue"),
-	EncryptString("chapter6"),
-	EncryptString("chapter5"),
-	EncryptString("chapter4"),
-	EncryptString("chapter3"),
-	EncryptString("chapter2"),
-	EncryptString("chapter1"),
-	EncryptString("ainori"),
-};
+using TextScripts::folders;
 
 int main(int argc, char* argv[]) {
 
@@ -149,7 +131,7 @@ int main(int argc, char* argv[]) {
 
 	if (!all) {
 		LOG("Calculating a selection of files...", HERE, "Necronomicon");
-		ok = CalculateSome(dgrv3path, dgrv3path_en, repo, repo_en, different_indexes, different);
+		ok = CalculateSome(dgrv3path, dgrv3path_en, different_indexes, different);
 	}
 	else {
 		LOG("Calculating all files...", HERE, "Necronomicon");
@@ -163,7 +145,7 @@ int main(int argc, char* argv[]) {
 			LOG("\n", HERE, "Necronomicon");
 			LOG("Will be saved:", HERE, "Necronomicon");
 			for (auto const& j : different_indexes) {
-				LOG(" - " + folders[j], HERE, "Necronomicon");
+				LOG(" - " + std::string(folders[j]), HERE, "Necronomicon");
 			}
 
 			LOG("\n", HERE, "Necronomicon");
@@ -244,7 +226,7 @@ bool DidSaveSha(std::filesystem::directory_entry const& file, bool const& ispart
 		}
 	}
 
-	if (!PerformChecks(file_str)) {
+	if (!TextScripts::IsDataPath(file_str)) {
 		return false;
 	}
 
@@ -301,8 +283,6 @@ bool DidSaveSha(std::filesystem::directory_entry const& file, bool const& ispart
 bool CalculateSome(
 	const std::filesystem::path& dgrv3path,
 	const std::filesystem::path& dgrv3path_en,
-	const std::string& repo,
-	const std::string& repo_en,
 	std::vector<std::uint64_t>& different_indexes,
 	std::vector<std::string>& different
 ) {
@@ -368,7 +348,7 @@ bool CalculateSome(
 				continue;
 			}
 		}
-		if (!PerformChecks(path_str)) continue;
+		if (!TextScripts::IsDataPath(path_str)) continue;
 
 		cm.TheoreticalItalianSHAFiles++;
 		it_files.push_back(Common::ShortenFilename(path_str, 2));
@@ -411,7 +391,7 @@ bool CalculateSome(
 	for (auto const& file : std::filesystem::recursive_directory_iterator(dgrv3path)) {
 		if (file.is_directory()) continue;
 		const auto file_str = file.path().string();
-		if (!PerformChecks(file_str)) continue;
+		if (!TextScripts::IsDataPath(file_str)) continue;
 		if (Common::StringContains(file_str, "base_spc") ||
 			//Common::StringContains(file_str, "i18n") ||
 			Common::StringContains(file_str, "vars_bak")) continue;
@@ -422,10 +402,8 @@ bool CalculateSome(
 
 			const auto first_hash = HashCalc::CalculateHash(safe_read_file(file.path()));
 
-			// Build English SHA path
-			auto en_path = std::filesystem::path(
-				ReplaceWithEnglish(file_str, repo, repo_en)
-			);
+			auto en_path = TextScripts::CorrespondingFile(file.path(), dgrv3path, dgrv3path_en);
+			if (en_path.empty()) return false;
 			en_path.replace_extension(file.path().extension().string() + "_sha");
 
 			if (!std::filesystem::exists(en_path)) {
@@ -612,57 +590,3 @@ bool DoPart2(std::filesystem::path const& current_dir) {
 
 	return EXIT_SUCCESS;
 }
-
-// Filters out metadata, backup, and non-script files.
-// Only actual script files should be hashed and compared.
-
-bool PerformChecks(std::string const& file_str) {
-
-	if (Common::StringContains(file_str, "_sha")) {
-		return false;
-	}
-	if (Common::StringContains(file_str, "_lines")) {
-		return false;
-	}
-	if (Common::StringContains(file_str, "README")) {
-		return false;
-	}
-	if (Common::StringContains(file_str, "LICENSE")) {
-		return false;
-	}
-	if (Common::StringContains(file_str, ".git")) {
-		return false;
-	}
-	if (Common::StringContains(file_str, "Baked")) {
-		return false;
-	}
-
-	return true;
-}
-
-// Converts a translated file path into the corresponding English file path.
-// Example:
-//   "DGRV3/chapter3/scene_12.txt"
-// → "DGRV3_EN/chapter3/scene_12.txt"
-
-std::string ReplaceWithEnglish(std::string const& str, std::string const repo, std::string const repo_en) {
-
-	if (!Common::StringContains(str, repo)) {
-		return str;
-	}
-
-	auto const find = str.find(repo);
-	std::size_t to_replace = find;
-	if (find + 1 < str.length()) {
-		auto const find_2 = str.find(repo, find + 1);
-		if (find_2 != std::string::npos) {
-			to_replace = find_2;
-		}
-	}
-
-	auto ret = str;
-	auto const before = ret.substr(0, to_replace);
-	auto const after = ret.substr(to_replace + repo.length());
-	ret = before + repo_en + after;
-	return ret;
-};

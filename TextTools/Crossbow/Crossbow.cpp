@@ -27,15 +27,13 @@
 #include <utility>
 #include <algorithm>
 #include <regex>
+#include <cstring>
 
 // What?
 #define DISTRIBUTE
 
-#ifdef _WIN32
-#include <Windows.h>
-#endif
-
 #include "../Common/Common.h"
+#include "../Common/TrialAssets.h"
 
 // Maps SPC filename prefixes → chapter/folder names.
 // Used to determine whether a file belongs to a logged (changed) chapter.
@@ -177,26 +175,9 @@ int main(int argc, char* argv[]) {
 		// Trial files (hanron, nonstop, panic, kokoronpa, nico) require special handling.
 		// Only FR versions are copied in part2 mode.
 
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "hanron_01_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "hanron_02_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "hanron_03_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "hanron_04_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "hanron_05_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "hanron_06_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "kokoronpa_08_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "nico_06_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "nonstop_01_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "nonstop_02_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "nonstop_03_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "nonstop_04_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "nonstop_05_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "nonstop_06_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "panic_01_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "panic_02_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "panic_03_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "panic_04_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "panic_05_FR.spc").string());
-		modified.push_back(std::filesystem::path(where / "trial_french_extracted" / "panic_06_FR.spc").string());
+		for (auto const stem : TextTrial::stems) {
+			modified.push_back((where / "trial_french_extracted" / (std::string(stem) + "_FR.spc")).string());
+		}
 	}
 
 	bool allCopied = true; // track overall success
@@ -220,9 +201,7 @@ int main(int argc, char* argv[]) {
 
 		std::filesystem::path const f(j);
 
-		bool const is_trial_file = 
-			(j.contains(".spc") || j.contains(".SPC")) && 
-			(j.contains("hanron_") || j.contains("kokoronpa_08_") || j.contains("nico_06_") || j.contains("nonstop_") || j.contains("panic_"));
+		bool const is_trial_file = TextTrial::IsTrialAsset(j);
 
 		if (is_trial_file && !f.filename().string().contains("_FR")) {
 			continue;
@@ -264,31 +243,13 @@ int main(int argc, char* argv[]) {
 		// Copy modified SPC/PB files into the destination folder.
 		// Uses platform-specific copy methods (std::filesystem, CopyFileA, cp).
 
-#ifdef CPP20
 		try {
 			allCopied &= std::filesystem::copy_file(f, dest, std::filesystem::copy_options::overwrite_existing);
 		}
-		catch (std::filesystem::filesystem_error ec) {
-			LOG("ERROR: Failed to copy \"" + f.string() + "\" to \"" + dest.string() + "\": " + ec.what(), HERE, "Crossbow");
-		}
-#else
-#ifdef _WIN32
-		if (!CopyFileA(f.string().c_str(), dest.string().c_str(), FALSE)) {
-			DWORD err = GetLastError();
-			LOG("ERROR: Failed to copy \"" + f.string() + "\". Win32 error code: " + std::to_string(err),
-				HERE, "Crossbow");
+		catch (std::filesystem::filesystem_error const& error) {
 			allCopied = false;
+			LOG("ERROR: Failed to copy \"" + f.string() + "\" to \"" + dest.string() + "\": " + error.what(), HERE, "Crossbow");
 		}
-#else
-		std::string const command = "cp \"" + f.string() + "\" \"" + dest.string() + "\"";
-		int ret = Common::executeBatch(command.c_str());
-		if (ret != 0) {
-			LOG("ERROR: Failed to copy \"" + f.string() + "\". Command returned: " + std::to_string(ret),
-				HERE, "Crossbow");
-			allCopied = false;
-		}
-#endif
-#endif
 	}
 
 
@@ -298,6 +259,7 @@ int main(int argc, char* argv[]) {
 	}
 	else if (!allCopied) {
 		LOG("Some files failed to copy. Check the log for details.", HERE, "Crossbow");
+		return EXIT_FAILURE;
 	}
 
 	if (!modified.empty()) {

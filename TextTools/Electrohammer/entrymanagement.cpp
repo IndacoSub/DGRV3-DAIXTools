@@ -103,53 +103,8 @@ namespace EntryMG {
 			return false;
 		}
 
-		// Reject files that are not real script files:
-		// - SHA files
-		// - line-count files
-		// - README/LICENSE
-		// - .git metadata
-		// - Baked output
-		// - vars_bak.txt (variable definition file)
-
-
-		// If it's not a .txt, continue
-		// This was below, before, but this should be more efficient
-		if (!Common::StringContains(file_str, ".txt")) {
-			return false;
-		}
-
-		// We've done some basic checks now, but we also need to check that the file
-		// doesn't contain these strings
-
-		if (Common::StringContains(file_str, "_sha")) {
-			return false;
-		}
-		if (Common::StringContains(file_str, "_lines")) {
-			return false;
-		}
-		if (Common::StringContains(file_str, "README")) {
-			return false;
-		}
-		if (Common::StringContains(file_str, "LICENSE")) {
-			return false;
-		}
-		if (Common::StringContains(file_str, ".git")) {
-			return false;
-		}
-		if (Common::StringContains(file_str, "Baked")) {
-			return false;
-		}
-
-		// It can't be the file with the variables
-		if (Common::StringContains(file_str, EncryptString("vars_bak"))) {
-			return false;
-		}
-
-		// Since the program arrived here, it *IS* a txt
-		// so we can continue
-
-		// Try to see if this file is in the blacklist
-		// (if the blacklist isn't empty)
+		if (!Common::StringContains(file_str, ".txt") || !TextScripts::IsDataPath(file_str) ||
+			Common::StringContains(file_str, "vars_bak")) return false;
 
 		// Skip files matching any blacklist pattern.
 		// Blacklist is user-defined and optional.
@@ -158,10 +113,10 @@ namespace EntryMG {
 			// Try to see if this file is in the blacklist
 			auto const find_in_blacklist = [&](std::string const& str) -> bool {
 #ifdef CPP20
-				return std::any_of(blacklist.begin(), blacklist.end(), [str](std::string const& j) -> bool {return Common::StringContains(str, j); });
+				return std::any_of(blacklist.begin(), blacklist.end(), [str](std::string const& j) -> bool {return str.find(j) != std::string::npos; });
 #else
 				for (auto const& j : blacklist) {
-					if (Common::StringContains(str, j)) {
+					if (str.find(j) != std::string::npos) {
 						return true;
 					}
 				}
@@ -253,7 +208,7 @@ namespace EntryMG {
 		// Iterate through a list of folders like "prologue", "subroutine", "chapter1" etc.
 		for (auto const& j : folders) {
 			// If the input string contains the name of a folder
-			if (Common::StringContains(str, j)) {
+			if (str.find(j) != std::string::npos) {
 				// Then assign the folder's index in the vector to "find"
 				find = cont;
 			}

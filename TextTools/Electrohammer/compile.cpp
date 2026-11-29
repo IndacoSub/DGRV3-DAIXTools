@@ -11,9 +11,10 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
+#include "../../Shared/Strings.h"
+#include "../../Shared/Workers.h"
+
 #include <cstddef>
-#include <exception>
 #include <thread>
 #include <unordered_map>
 
@@ -21,11 +22,6 @@ namespace Compiler {
 	constexpr std::size_t max_workers = 4;
 
 	namespace {
-		std::string Lowercase(std::string value) {
-			std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			return value;
-		}
-
 		std::optional<std::filesystem::path> FindSpcArchive(std::filesystem::path const& directory, std::string const& filename) {
 			std::filesystem::path const requested = directory / filename;
 			if (std::filesystem::is_regular_file(requested)) return requested;
@@ -37,7 +33,7 @@ namespace Compiler {
 				return std::nullopt;
 			}
 
-			std::string const folded_filename = Lowercase(std::filesystem::path(filename).filename().string());
+			std::string const folded_filename = DAIXStrings::LowerAscii(std::filesystem::path(filename).filename().string());
 			std::optional<std::filesystem::path> match;
 			for (std::filesystem::directory_iterator end; current != end; current.increment(error)) {
 				if (error) {
@@ -51,7 +47,7 @@ namespace Compiler {
 				}
 					continue;
 				}
-				if (Lowercase(current->path().filename().string()) != folded_filename) continue;
+				if (DAIXStrings::LowerAscii(current->path().filename().string()) != folded_filename) continue;
 				if (match) {
 					LOG("ERROR: Multiple SPC files match the target name, ignoring letter case: " + filename, HERE, "Electrohammer");
 					return std::nullopt;
@@ -67,55 +63,20 @@ namespace Compiler {
 		}
 	}
 
-	std::size_t WorkerCount(std::size_t const item_count) {
-		if (item_count == 0) return 0;
-		unsigned int const available = std::thread::hardware_concurrency();
-		std::size_t const requested = available == 0 ? 1 : static_cast<std::size_t>(available);
-		return std::min({ item_count, requested, max_workers });
-	}
-
-	template<typename Work>
-	bool RunBounded(std::size_t const item_count, Work work) {
-		std::atomic<std::size_t> next{ 0 };
-		std::atomic_bool succeeded{ true };
-		std::vector<std::jthread> workers;
-		std::size_t const worker_count = WorkerCount(item_count);
-		workers.reserve(worker_count);
-		for (std::size_t worker = 0; worker < worker_count; ++worker) {
-			workers.emplace_back([&]() {
-				while (succeeded.load()) {
-					std::size_t const index = next.fetch_add(1);
-					if (index >= item_count) break;
-					try {
-						if (!work(index)) succeeded.store(false);
-					}
-					catch (std::exception const& error) {
-						LOG(std::string("ERROR: Compilation worker failed: ") + error.what(), HERE, "Electrohammer");
-						succeeded.store(false);
-					}
-					catch (...) {
-						LOG("ERROR: Compilation worker failed with an unknown error.", HERE, "Electrohammer");
-						succeeded.store(false);
-					}
-				}
-			});
-		}
-		for (auto& worker : workers) worker.join();
-		return succeeded.load();
+	template<class Work>
+	bool RunBounded(std::size_t count, Work work) {
+		return DAIXWorkers::Run(count, max_workers, work, [](char const* error) {
+			LOG(std::string("ERROR: Compilation worker failed: ") + error, HERE, "Electrohammer");
+		});
 	}
 
 	std::optional<std::string> CalculateStx(std::string const& txt, std::filesystem::path const& where) {
-#ifdef _WIN32
-		std::string const ext = ".exe";
-#else
-		std::string const ext = "";
-#endif
 		std::filesystem::path const input(txt);
 		if (!std::filesystem::is_regular_file(input)) {
 			LOG("ERROR: STX input is missing: " + input.string(), HERE, "Electrohammer");
 			return std::nullopt;
 		}
-		std::filesystem::path const tool = where / ("StxTool" + ext);
+		std::filesystem::path const tool = where / DAIXProcess::ExecutableName("StxTool");
 		if (!std::filesystem::is_regular_file(tool)) {
 			LOG("ERROR: StxTool is missing: " + tool.string(), HERE, "Electrohammer");
 			return std::nullopt;
@@ -124,8 +85,9 @@ namespace Compiler {
 		output.replace_extension(".stx");
 		std::error_code remove_error;
 		std::filesystem::remove(output, remove_error);
-		std::string const command = "\"" + tool.string() + "\" \"" + input.string() + "\"";
-		if (Common::executeBatch(command.c_str(), tool.parent_path()) != 0 || !std::filesystem::is_regular_file(output)) {
+		DAIXProcess::Options options;
+		options.working_directory = tool.parent_path();
+		if (DAIXProcess::RunProgram(tool, {DAIXProcess::PathArgument(input)}, options) != 0 || !std::filesystem::is_regular_file(output)) {
 			LOG("ERROR: StxTool failed to produce " + output.string(), HERE, "Electrohammer");
 			return std::nullopt;
 		}
@@ -133,12 +95,7 @@ namespace Compiler {
 	}
 
 	bool CalculateSpc(std::string const& stx, std::filesystem::path const& program, std::filesystem::path const& where, std::string const& file_to_insert) {
-#ifdef _WIN32
-		std::string const ext = ".exe";
-#else
-		std::string const ext = "";
-#endif
-		std::filesystem::path const tool = program / ("SpcTool" + ext);
+		std::filesystem::path const tool = program / DAIXProcess::ExecutableName("SpcTool");
 		std::filesystem::path const stx_path(stx);
 		if (!std::filesystem::is_regular_file(tool) || !std::filesystem::is_regular_file(stx_path)) {
 			LOG("ERROR: SpcTool or input STX/SRDV is missing for " + file_to_insert + ".", HERE, "Electrohammer");
@@ -146,8 +103,10 @@ namespace Compiler {
 		}
 		auto const spc_path = FindSpcArchive(where, file_to_insert);
 		if (!spc_path) return false;
-		std::string const command = "\"" + tool.string() + "\" \"" + spc_path->string() + "\" insert \"" + stx_path.string() + "\"";
-		if (Common::executeBatch(command.c_str(), program) != 0 || !std::filesystem::is_regular_file(*spc_path)) {
+		DAIXProcess::Options options;
+		options.working_directory = program;
+		if (DAIXProcess::RunProgram(tool,
+			{DAIXProcess::PathArgument(*spc_path), "insert", DAIXProcess::PathArgument(stx_path)}, options) != 0 || !std::filesystem::is_regular_file(*spc_path)) {
 			LOG("ERROR: SpcTool failed while inserting " + stx_path.filename().string() + " into " + spc_path->filename().string() + ".", HERE, "Electrohammer");
 			return false;
 		}
@@ -183,8 +142,8 @@ namespace Compiler {
 				std::string output_name = source.filename().string();
 				std::string source_name = source.lexically_normal().generic_string();
 #ifdef _WIN32
-				std::transform(output_name.begin(), output_name.end(), output_name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-				std::transform(source_name.begin(), source_name.end(), source_name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+				output_name = DAIXStrings::LowerAscii(output_name);
+				source_name = DAIXStrings::LowerAscii(source_name);
 #endif
 				auto const [position, inserted] = source_by_output_name.emplace(output_name, source_name);
 				if (!inserted && position->second != source_name) {
@@ -197,18 +156,14 @@ namespace Compiler {
 				std::error_code remove_error;
 				std::filesystem::remove(entry.STXFileToInsert, remove_error);
 			}
-#ifdef _WIN32
-			std::string const ext = ".exe";
-#else
-			std::string const ext = "";
-#endif
-			std::filesystem::path const tool = current_dir / ("DRV3_STX_TOOL" + ext);
+			std::filesystem::path const tool = current_dir / DAIXProcess::ExecutableName("DRV3_STX_TOOL");
 			if (!std::filesystem::is_regular_file(tool)) {
 				LOG("ERROR: DRV3_STX_TOOL is missing: " + tool.string(), HERE, "Electrohammer");
 				return false;
 			}
-			std::string const command = "\"" + tool.string() + "\"";
-			if (Common::executeBatch(command.c_str(), current_dir) != 0) {
+			DAIXProcess::Options options;
+			options.working_directory = current_dir;
+			if (DAIXProcess::RunProgram(tool, {}, options) != 0) {
 				LOG("ERROR: DRV3_STX_TOOL returned a failure status.", HERE, "Electrohammer");
 				return false;
 			}

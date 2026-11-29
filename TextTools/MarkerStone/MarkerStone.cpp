@@ -21,39 +21,20 @@
 #include <filesystem>
 #include <algorithm>
 #include <thread>
+#include <cstring>
 
 #ifdef _WIN32
 #include <Windows.h>
 #endif
 
 #include "../Common/Common.h"
+#include "../Common/ScriptFiles.h"
 
 bool PerformChecks(std::filesystem::directory_entry const& file);
 // Saves lines(?)
 bool SaveLines(std::filesystem::directory_entry const& file);
 
-// Folders containing .txt files
-// 
-// Ordered list of script folders used to categorize mismatched files.
-// The index of each folder is saved when line counts differ.
-
-std::vector<std::string> const folders {
-
-	EncryptString("test"),
-	EncryptString("subroutine"),
-	EncryptString("prologue"),
-	EncryptString("MapObjName"),
-	EncryptString("game_resident"),
-	EncryptString("gallery"),
-	EncryptString("epilogue"),
-	EncryptString("chapter6"),
-	EncryptString("chapter5"),
-	EncryptString("chapter4"),
-	EncryptString("chapter3"),
-	EncryptString("chapter2"),
-	EncryptString("chapter1"),
-	EncryptString("ainori"),
-};
+using TextScripts::folders;
 
 int main(int argc, char* argv[]) {
 
@@ -225,77 +206,14 @@ int main(int argc, char* argv[]) {
 			std::pair<std::string, std::string> compare{};
 			compare.first = i;
 
-			// Declare a new variable called a
-			// This variable has no particular
-			// purpose other than storing the
-			// full path of the file that we
-			// are currently iterating on
-			auto a = file.path().string();
-			// Since the variable above (a) contains the
-			// full path, it also contains the directories
-			// and the separators
-			// What we can do, is simply to replace the name
-			// of the folder of the normal(translated) directory
-			// (where the file we are iterating is)
-			// with the name of the folder of the
-			// english directory, so that we can
-			// get the full path of the "equivalent"
-			// file from the english directory
-			{
-				// Rebuild the path by replacing the translated repo folder with the English repo folder.
-				// This yields the full path of the corresponding English file.
+			auto english_count = TextScripts::CorrespondingFile(file.path(), dgrv3path, dgrv3path_en);
+			if (english_count.empty()) continue;
+			english_count.replace_extension(".txt_lines");
+			if (!std::filesystem::exists(english_count)) continue;
 
-				std::filesystem::path original_path(file.path());
-				std::filesystem::path rebuilt_path;
-				bool replaced = false;
-
-				for (auto const& segment : original_path) {
-					if (!replaced && segment == repo) {
-						rebuilt_path /= repo_en; // append replacement segment
-						replaced = true;
-					}
-					else {
-						rebuilt_path /= segment; // append original segment
-					}
-				}
-
-				a = rebuilt_path.string();
-			}
-			// Remove the extension from the full path, expecting it
-			// to be .txt (".txt" has a length of 4)
-
-			// Convert the English file path to its companion "<file>_lines" file,
-			// which contains the precomputed line count.
-
-			std::filesystem::path ap(a);
-			ap.replace_extension(EncryptString(".txt_lines"));
-			a = ap.string();
-			// We are expecting this file to already exist
-			// because it should have been created in the
-			// SaveLines() function that was called before
-			// If english lines file, for some reason, doesn't exist, continue
-			// (we ignore this file and move on, basically)
-			if (!std::filesystem::exists(std::filesystem::path(a))) {
-				continue;
-			}
-			// If the process is here, it means that the file
-			// does indeed exist, great!
-			// So, now we want to open that file, which is,
-			// I remind you, a file that CONTAINS THE NUMBER OF LINES
-			// of the same file (a, the english file) but with a ".txt"
-			// extension (NOT ".txt_lines", just ".txt")
-			// TL;DR contains the number of lines in the english
-			// equivalent of the file we're iterating
-			// so that we know how many lines are in the english version
-			// of that file, to compare it later and see
-			// if the english version has more, less, or the same
-			// number of lines as the translated file(s)
-			// and we didn't accidentally make new lines
-			// or delete existing ones
-			// TL;DR 2: Open the english file containing the lines (a)
-			std::ifstream f2(a, std::ios::in | std::ios::binary);
+			std::ifstream f2(english_count, std::ios::in | std::ios::binary);
 			if (!f2) {
-				LOG("ERROR: Cannot open file " + a, HERE, "MarkerStone");
+				LOG("ERROR: Cannot open file " + english_count.string(), HERE, "MarkerStone");
 				continue;
 			}
 			// (Oh God no)
@@ -411,43 +329,9 @@ int main(int argc, char* argv[]) {
 }
 
 bool PerformChecks(std::filesystem::directory_entry const& file) {
-
-	// Is the current file a directory?
-	if (file.is_directory()) {
-		// If so, return
-		return false;
-	}
-	// If not, it's a file, and we're going to check which file it is
-
-	auto path_str = file.path().string();
-
-	// If it is NOT a .txt, we don't care about it
-	if (!Common::StringContains(path_str, ".txt")) {
-		return false;
-	}
-
-	// Ignore metadata, backup, and non-script files — only compare actual .txt scripts.
-
-	if (Common::StringContains(path_str, "_sha")) {
-		return false;
-	}
-	if (Common::StringContains(path_str, "_lines")) {
-		return false;
-	}
-	if (Common::StringContains(path_str, "README")) {
-		return false;
-	}
-	if (Common::StringContains(path_str, "LICENSE")) {
-		return false;
-	}
-	if (Common::StringContains(path_str, ".git")) {
-		return false;
-	}
-	if (Common::StringContains(path_str, "Baked")) {
-		return false;
-	}
-
-	return true;
+	if (file.is_directory()) return false;
+	auto const path = file.path().string();
+	return Common::StringContains(path, ".txt") && TextScripts::IsDataPath(path);
 }
 
 bool SaveLines(std::filesystem::directory_entry const& file) {

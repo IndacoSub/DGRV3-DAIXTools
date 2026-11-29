@@ -22,9 +22,7 @@
 #include <utility>
 #include <vector>
 
-#ifndef _WIN32
-#include <sys/wait.h>
-#endif
+#include "Process.h"
 
 #if defined(_WIN32) && defined(_MSVC_LANG) && _MSVC_LANG >= 202002L
 #ifndef CPP20
@@ -64,25 +62,11 @@ using VarEntry = std::pair<std::string, std::string>;
 
 namespace Common {
 	inline int NormalizeStatus(int status) {
-#ifdef _WIN32
-		return status;
-#else
-		if (status == -1) return -1;
-		if (WIFEXITED(status)) return WEXITSTATUS(status);
-		if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
-		return status;
-#endif
+		return DAIXProcess::NormalizeStatus(status);
 	}
 
-	inline int RunShellCommand(std::string command) {
-#ifdef _WIN32
-		// cmd.exe /c can strip the first and last quotes from a command. Give
-		// it an outer pair so the executable and its arguments stay quoted.
-		if (!command.empty() && command.front() == '"' && command.compare(0, 2, "\"\"") != 0) {
-			command = '"' + command + '"';
-		}
-#endif
-		return NormalizeStatus(std::system(command.c_str()));
+	inline int RunShellCommand(std::string const& command) {
+		return DAIXProcess::RunShell(command);
 	}
 
 #ifdef CPP20
@@ -118,22 +102,14 @@ namespace Common {
 				if (!argument.empty()) command += " " + argument;
 			}
 		}
-		if (!silent) LOG(("[" DAIX_COMMON_TOOL_NAME "] Running external command.") + command, HERE, "Common");
-		return RunShellCommand(std::move(command));
+		if (!silent) LOG("[" DAIX_COMMON_TOOL_NAME "] Running external command " + command, HERE, "Common");
+		return RunShellCommand(command);
 	}
 
 	inline int executeBatch(const char* full_batch_file_name, std::filesystem::path const& working_directory) {
 		if (full_batch_file_name == nullptr || *full_batch_file_name == '\0') return -1;
-		std::string command(full_batch_file_name);
-		if (!working_directory.empty()) {
-#ifdef _WIN32
-			command = "cd /d \"" + working_directory.string() + "\" && " + command;
-#else
-			command = "cd \"" + working_directory.string() + "\" && " + command;
-#endif
-		}
-		std::cout << "[" DAIX_COMMON_TOOL_NAME "] Running external command " << command << std::endl;
-		return RunShellCommand(std::move(command));
+		std::cout << "[" DAIX_COMMON_TOOL_NAME "] Running external command " << full_batch_file_name << std::endl;
+		return DAIXProcess::RunShell(full_batch_file_name, working_directory);
 	}
 
 	inline std::pair<std::string, std::string> GetTime(void) {

@@ -26,8 +26,7 @@
 
 #include "../Common/Common.h"
 #include "../Common/Config.h"
-
-bool Extract7z(std::filesystem::path const& file, std::filesystem::path const& where, std::filesystem::path const& _7zadir);
+#include "../../Shared/Archive.h"
 
 int main(int argc, char* argv[]) {
 
@@ -64,156 +63,44 @@ int main(int argc, char* argv[]) {
 		return -1;
 	}
 
-	// Part2 is shorter so we can move it up here
-	// Stage 2: only extract SPC archives into Distribute and trial folders.
-	// No STX/SPC tools are extracted in this mode.
+	bool const switch_config = Configuration::ConfigMap["UseSwitchConfiguration"];
+	auto const base_archive = where / (switch_config ? "danganronpa_spc_switch.7z"
+		: Configuration::ConfigMap["UseXboxConfiguration"] ? "danganronpa_spc_xbox.7z"
+		: "danganronpa_spc_legacy.7z");
+	auto const seven_zip = DAIXArchive::SevenZipExecutable(where);
 
-	{
-		if (part2) {
-			// Extract base SPCs in "distribute" folder
-			std::filesystem::create_directory(current_dir / EncryptString("Distribute"));
-
-			// Select the correct SPC archive depending on the target platform (PC / Switch / Xbox).
-
-			if (Configuration::ConfigMap["UseSwitchConfiguration"]) {
-				// Extract i18n in "distribute" folder
-				Extract7z(where / EncryptString("i18n_switch.7z"), current_dir / EncryptString("Distribute"), where);
-				Extract7z(where / EncryptString("danganronpa_spc_switch.7z"), current_dir / EncryptString("Distribute"), where);
-			}
-			else {
-				if (Configuration::ConfigMap["UseXboxConfiguration"]) {
-					Extract7z(where / EncryptString("danganronpa_spc_xbox.7z"), current_dir / EncryptString("Distribute"), where);
-				}
-				else {
-					// PC
-					Extract7z(where / EncryptString("danganronpa_spc_legacy.7z"), current_dir / EncryptString("Distribute"), where);
-				}
-			}
-
-			// We want French files because they have better text layout n' stuff in the trial minigames
-
-			Extract7z(where / EncryptString("trial_french.7z"), where / EncryptString("trial_french_extracted"), where);
-			Extract7z(where / EncryptString("trial_english.7z"), where / EncryptString("trial_english_extracted"), where);
-
-			return EXIT_SUCCESS;
+	auto const extract = [&](std::filesystem::path const& archive, std::filesystem::path const& destination) {
+		if (std::filesystem::is_regular_file(archive) && DAIXArchive::Extract(seven_zip, archive, destination) == 0) {
+			return true;
 		}
-	}
+		LOG("ERROR: Extraction failed for " + archive.string(), HERE, "CrammedPiranhas");
+		return false;
+	};
+	auto const extract_if_present = [&](std::filesystem::path const& archive, std::filesystem::path const& destination) {
+		return !std::filesystem::exists(archive) || extract(archive, destination);
+	};
 
-	// Part 1
+	if (part2) {
+		auto const distribution = current_dir / "Distribute";
+		std::filesystem::create_directory(distribution);
+		if ((switch_config && !extract(where / "i18n_switch.7z", distribution)) ||
+			!extract(base_archive, distribution) ||
+			!extract(where / "trial_french.7z", where / "trial_french_extracted") ||
+			!extract(where / "trial_english.7z", where / "trial_english_extracted")) return -1;
+		return EXIT_SUCCESS;
+	}
 
 	LOG("Extracting archives...", HERE, "CrammedPiranhas");
-
-	std::filesystem::path _7zfile{};
-
-	if (Configuration::ConfigMap["UseSwitchConfiguration"]) {
-		_7zfile = where / EncryptString("danganronpa_spc_switch.7z");
-	}
-	else {
-		if (Configuration::ConfigMap["UseXboxConfiguration"]) {
-			_7zfile = where / EncryptString("danganronpa_spc_xbox.7z");
-		}
-		else {
-			// PC
-			_7zfile = where / EncryptString("danganronpa_spc_legacy.7z");
-		}
-	}
-
-	if (std::filesystem::exists(_7zfile)) {
-		if (!Extract7z(_7zfile, where, where)) {
-			return -1;
-		}
-	}
-
-	_7zfile = where / EncryptString("gr_font.7z");
-	if (std::filesystem::exists(_7zfile)) {
-		if (!Extract7z(_7zfile, where, where)) {
-			return -1;
-		}
-	}
-
-	// Extract the STX tool used for processing text assets.
-	// 'UseNewSTXTool' switches between legacy and updated versions.
-
-
-	if constexpr (UseNewSTXTool) {
-#ifdef _WIN32
-		_7zfile = where / EncryptString("NewSTXTool.7z");
-#else
-		_7zfile = where / EncryptString("NewSTXTool_Linux.7z");
-#endif
-	}
-	else {
-#ifdef _WIN32
-		_7zfile = where / EncryptString("STXTool.7z");
-#else
-		_7zfile = where / EncryptString("STXTool_Linux.7z");
-#endif
-	}
-	if (std::filesystem::exists(_7zfile)) {
-		if (!Extract7z(_7zfile, current_dir, where)) {
-			return -1;
-		}
-	}
-
-	//std::remove(_7zfile.string().c_str());
-
-	// Extract SPCTool, required for unpacking and repacking SPC files.
-
-#ifdef _WIN32
-	_7zfile = where / EncryptString("SPCTool.7z");
-#else
-	_7zfile = where / EncryptString("SPCTool_Linux.7z");
-#endif
-	if (std::filesystem::exists(_7zfile)) {
-		if (!Extract7z(_7zfile, current_dir, where)) {
-			return -1;
-		}
-	}
-
-	//std::remove(_7zfile.string().c_str());
-
-	if (Configuration::ConfigMap["UseSwitchConfiguration"]) {
-		_7zfile = where / EncryptString("i18n_switch.7z");
-
-		if (std::filesystem::exists(_7zfile)) {
-			if (!Extract7z(_7zfile, current_dir, where)) {
-				return -1;
-			}
-		}
-	}
+	auto const stx_archive = where / DAIXArchive::PlatformArchiveName(UseNewSTXTool ? "NewSTXTool" : "STXTool");
+	auto const spc_archive = where / DAIXArchive::PlatformArchiveName("SPCTool");
+	if (!extract_if_present(base_archive, where) ||
+		!extract_if_present(where / "gr_font.7z", where) ||
+		!extract_if_present(stx_archive, current_dir) ||
+		!extract_if_present(spc_archive, current_dir) ||
+		(switch_config && !extract_if_present(where / "i18n_switch.7z", current_dir))) return -1;
 
 #ifndef _WIN32
 	Common::executeBatch("chmod -R +x *");
 #endif
-
 	Common::WaitExit();
-}
-
-bool Extract7z(std::filesystem::path const& file, std::filesystem::path const& where, std::filesystem::path const& _7zadir) {
-
-#ifdef _WIN32
-	std::filesystem::path const _7zipa = _7zadir / EncryptString("7za.exe");
-
-	if (!std::filesystem::exists(_7zipa)) {
-		LOG("ERROR: 7za could not be found!", HERE, "CrammedPiranhas");
-		return false;
-	}
-
-	// Build the 7za extraction command.
-	// -aoa = overwrite all existing files without prompting.
-
-
-	std::string const _7zcommand = "\"" + _7zipa.string() + "\"" + std::string{ " x \"" } + file.string() + "\" -o\"" + where.string() + "\" -aoa";
-#else
-	// On Linux, assume '7za' is available in PATH.
-
-	std::filesystem::path const _7zipa = "7za";
-	std::string const _7zcommand = "7za x \"" + file.string() + "\" -o\"" + where.string() + "\" -aoa";
-#endif
-
-	if (Common::executeBatch(_7zcommand.c_str()) != 0) {
-		LOG("ERROR: Extraction failed for " + file.string(), HERE, "CrammedPiranhas");
-		return false;
-	}
-	return true;
 }

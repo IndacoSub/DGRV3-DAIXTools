@@ -24,7 +24,8 @@
 
 #include "../Common/Config.h"
 #include "../Common/Common.h"
-#include "../Common/Cloud.h"
+#include "../Common/AssetLayout.h"
+#include "../../Shared/Files.h"
 
 int main() {
 
@@ -34,40 +35,17 @@ int main() {
 	Configuration::ReadConfig(configfile);
 	Configuration::ViewDebugCurrentConfig();
 
-	// Repository name (and also folder)
-	// Select correct graphics repo based on platform
-	std::string repo{};
-
-	if (Configuration::ConfigMap["UseSwitchConfiguration"]) {
-		repo = Cloud::gfx_repo_name_switch;
-		Cloud::dl_repo_name = Cloud::dl_repo_name_switch;
-	}
-	else {
-		repo = Cloud::gfx_repo_name_pc;
-
-		// Xbox|PC
-		if (Configuration::ConfigMap["UseXboxConfiguration"]) {
-			Cloud::dl_repo_name = Cloud::dl_repo_name_xbox;
-		}
-		else {
-			// PC (Steam)
-			Cloud::dl_repo_name = Cloud::dl_repo_name_pc;
-		}
-	}
-	// Base files folder
-	// Select correct base folder (Switch uses base_ab, PC/Xbox use base_spc)
-	std::string basefolder{};
-	if (Configuration::ConfigMap["UseSwitchConfiguration"]) {
-		basefolder = EncryptString("base_ab");
-	}
-	else {
-		basefolder = EncryptString("base_spc");
+	auto const layout = ImageAssets::SelectLayout(Configuration::ConfigMap["UseSwitchConfiguration"],
+		Configuration::ConfigMap["UseXboxConfiguration"]);
+	if (layout.download_repository.empty()) {
+		LOG("ERROR: Configure the private base-file repository in Shared/Cloud.h.", HERE, "TennisPro");
+		return EXIT_FAILURE;
 	}
 
 	std::filesystem::path const dist = current_dir / EncryptString("ModifiedFiles-GFX");
-	std::filesystem::path const dgrv3path = current_dir / repo;
-	std::filesystem::path const where = (dgrv3path / basefolder);
-	std::filesystem::path const nested_spc = where / Cloud::dl_repo_name;
+	std::filesystem::path const dgrv3path = current_dir / layout.graphics_repository;
+	std::filesystem::path const where = (dgrv3path / layout.base_folder);
+	std::filesystem::path const nested_spc = where / layout.download_repository;
 	std::filesystem::path const copy = where / "danganronpa_files_copy";
 
 	if (!std::filesystem::exists(dgrv3path)) {
@@ -101,41 +79,16 @@ int main() {
 		std::filesystem::create_directories(dist);
 	}
 
-	// Remove empty SPC files inside nested_spc (these come from failed downloads?)
-	std::vector<std::string> removec{};
-	if (std::filesystem::exists(nested_spc)) {
-		for (auto const& file : std::filesystem::recursive_directory_iterator(nested_spc)) {
-			try {
-				if (!file.is_directory() && std::filesystem::exists(file) && std::filesystem::is_empty(file)) {
-					removec.push_back(file.path().string());
-				}
-			}
-			catch (const std::filesystem::filesystem_error& e) {
-				LOG(std::string("WARNING: Could not check file: ") + file.path().string() + " - " + e.what(), HERE, "TennisPro");
-			}
+	// Empty files left by failed downloads are not part of the distribution.
+	for (auto const& folder : {nested_spc, copy}) {
+		if (!std::filesystem::exists(folder)) continue;
+		std::error_code error;
+		auto const empty_files = DAIXFiles::FindEmptyFiles(folder, error);
+		if (error) {
+			LOG("ERROR: Could not inspect " + folder.string() + ": " + error.message(), HERE, "TennisPro");
+			return EXIT_FAILURE;
 		}
-		for (auto const& f : removec) {
-			std::filesystem::remove_all(f);
-		}
-	}
-
-	removec.clear();
-
-	// Remove empty SPCs inside danganronpa_files_copy as well
-	if (std::filesystem::exists(copy)) {
-		for (auto const& file : std::filesystem::recursive_directory_iterator(copy)) {
-			try {
-				if (!file.is_directory() && std::filesystem::exists(file) && std::filesystem::is_empty(file)) {
-					removec.push_back(file.path().string());
-				}
-			}
-			catch (const std::filesystem::filesystem_error& e) {
-				LOG(std::string("WARNING: Could not check file: ") + file.path().string() + " - " + e.what(), HERE, "TennisPro");
-			}
-		}
-		for (auto const& f : removec) {
-			std::filesystem::remove_all(f);
-		}
+		for (auto const& file : empty_files) std::filesystem::remove(file);
 	}
 
 	// Copy compiled SPCs into distribution folder

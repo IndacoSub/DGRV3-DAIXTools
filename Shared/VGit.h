@@ -3,8 +3,7 @@
 
 // The majority of this code was written between 2020 and 2022
 
-// Core Git command wrappers and system utilities used by VGitUtils.
-// Provides thin abstractions over shell-based Git operations.
+// Core Git command wrappers used by VGitUtils.
 
 #pragma once
 
@@ -32,210 +31,108 @@
 #define MAIN_BRANCH_2 EncryptString("main")
 #endif
 
-// Predefined Git command strings used to build shell commands.
-// These are concatenated with repository paths, branch names, or arguments.
+namespace VGit {
+	namespace fs = std::filesystem;
 
-#define GIT_COMMAND_ADD std::string{EncryptString("git add ")}
-#define GIT_COMMAND_CHECKOUT std::string{EncryptString("git checkout ")}
-#define GIT_COMMAND_CLONE std::string{EncryptString("git clone --recursive ")}
-#define GIT_COMMAND_COMMIT std::string{EncryptString("git commit ")}
-#define GIT_COMMAND_FETCH std::string{EncryptString("git fetch ")}
-#define GIT_COMMAND_INIT std::string{EncryptString("git init")}
-#define GIT_COMMAND_LIST_BRANCHES std::string{EncryptString("git branch -r")}
-#define GIT_COMMAND_MERGE std::string{EncryptString("git merge ")}
-#define GIT_COMMAND_PULL std::string{EncryptString("git pull ")}
-#define GIT_COMMAND_PUSH std::string{EncryptString("git push ")}
-#define GIT_COMMAND_PUSH_TAG std::string{EncryptString("git push origin ")}
-#define GIT_COMMAND_REMOTE_ADD std::string{EncryptString("git remote add origin ")}
-#define GIT_COMMAND_STATUS std::string{EncryptString("git status")}
-#define GIT_COMMAND_TAG std::string{EncryptString("git tag -a ")}
-#define GIT_COMMAND_VER std::string{EncryptString("git --version")}
-
-namespace System {
-	inline int Execute(std::string const& command, bool const& silent = false);
-	inline int ExecuteCD(std::string const& repo, std::string const& command, bool const& silent = false);
-}
-
-
-namespace System {
-
-	// Executes a shell command directly. If 'silent' is true, suppresses echo.
-	// Used for commands that do not require changing directories.
-
-	inline int Execute(std::string const& command, bool const& silent) {
+	inline int Run(fs::path const& directory, std::vector<std::string> const& arguments, bool silent = false) {
 #ifdef _DEBUG
 		if (!silent) std::cout << "[DEBUG] Executing Git command." << std::endl;
-#endif
-		return GitAuth::Run(command);
-	}
-
-	// Executes a shell command after switching to the specified repository folder.
-	// Useful for Git commands that must run inside the repo directory.
-
-
-	inline int ExecuteCD(std::string const& repo, std::string const& command, bool const& silent) {
-#ifdef _WIN32
-		std::string const c = "cd /d \"" + repo + "\" && " + command;
 #else
-		std::string const c = "cd \"" + repo + "\" && " + command;
+		(void)silent;
 #endif
-
-#ifdef _DEBUG
-		if (!silent) std::cout << "[DEBUG] Executing Git command in " << repo << std::endl;
-#endif
-		return GitAuth::Run(c);
-	}
-}
-
-namespace VGit {
-	inline bool AddAll(std::string const& repo);
-	inline bool AddEverything(std::string const& repo);
-	inline bool Checkout(std::string const& repo, std::string const& branch);
-	inline bool CloneRepositoryBranch(std::string const& repository, std::string const& branch_name);
-	inline bool CloneRepositoryMain(std::string const& repository);
-	inline bool Commit(std::string const& repo, bool const& silent = false);
-	inline bool CommitWithMessage(std::string const& repo, std::string const& message, bool const& silent = false);
-	inline bool Fetch(std::string const& repo, std::string const& branch);
-	inline bool GetGitStatus(void);
-	inline bool GetGitVersion(void);
-	inline bool Init(std::string const& repo);
-	inline bool Merge(std::string const& repo, std::string const& branch, std::string const& result_file);
-	inline bool Pull(std::string const& repo, std::string const& branch, std::string const& result_file);
-	inline bool Push(std::string const& repo, std::string const& remote, std::string const& branch);
-	inline bool PushTag(std::string const& repo, std::string const& tag_name);
-	inline bool RemoteAdd(std::string const& repository);
-	inline bool Tag(std::string const& repo, std::string const& version, std::string const& message);
-}
-
-namespace VGit {
-	inline bool GetGitVersion(void) {
-		std::cout << std::endl;
-		std::cout << "Obtaining Git version..." << std::endl;
-		std::cout << std::endl;
-
-		return System::Execute(GIT_COMMAND_VER) == 0;
+		DAIXProcess::Options options;
+		options.working_directory = directory;
+		return GitAuth::Run(arguments, std::move(options));
 	}
 
-	inline bool GetGitStatus(void) {
-
-		return System::Execute(GIT_COMMAND_STATUS) == 0;
+	inline bool GetGitVersion() {
+		std::cout << "\nObtaining Git version...\n" << std::endl;
+		return Run({}, {"--version"}) == 0;
 	}
 
-	// Clones the repository's default branch (master/main) using --recursive.
-
-	inline bool CloneRepositoryMain(std::string const& repository) {
-
-		std::cout << std::endl;
-		std::cout << "Cloning the repository's default branch" << std::endl;
-		std::cout << std::endl;
-
-		std::string const command = GIT_COMMAND_CLONE + "\"" + repository + "\"";
-		return System::Execute(command) == 0;
+	inline bool GetGitStatus() {
+		return Run({}, {"status"}) == 0;
 	}
 
-	// Clones a specific branch using 'git clone -b'. Includes submodules.
+	inline bool CloneRepositoryMain(std::string const& repository,
+		fs::path const& directory = {}, fs::path const& destination = {}) {
+		std::cout << "\nCloning the repository's default branch\n" << std::endl;
+		std::vector<std::string> arguments{"clone", "--recursive", "--", repository};
+		if (!destination.empty()) arguments.push_back(DAIXProcess::PathArgument(destination));
+		return Run(directory, arguments) == 0;
+	}
 
-	inline bool CloneRepositoryBranch(std::string const& repository, std::string const& branch_name) {
-
-		std::cout << std::endl;
-		std::cout << "Cloning branch: \"" << branch_name << "\"..." << std::endl;
-		std::cout << std::endl;
-
-		std::string const command = "git clone --recursive --branch \"" + branch_name + "\" \"" + repository + "\"";
-		if (System::Execute(command) != 0) return false;
-
-		std::cout << std::endl;
-		std::cout << "Repository cloned!" << std::endl;
-		std::cout << std::endl;
+	inline bool CloneRepositoryBranch(std::string const& repository, std::string const& branch,
+		fs::path const& directory = {}, fs::path const& destination = {}) {
+		std::cout << "\nCloning branch: \"" << branch << "\"...\n" << std::endl;
+		std::vector<std::string> arguments{"clone", "--recursive", "--branch", branch, "--", repository};
+		if (!destination.empty()) arguments.push_back(DAIXProcess::PathArgument(destination));
+		if (Run(directory, arguments) != 0) return false;
+		std::cout << "\nRepository cloned!\n" << std::endl;
 		return true;
 	}
 
-	inline bool Init(std::string const& repo) {
-		return System::ExecuteCD(repo, GIT_COMMAND_INIT) == 0;
+	inline bool Init(fs::path const& repo) {
+		return Run(repo, {"init"}) == 0;
 	}
 
-	// Stages all changes in the repository (equivalent to 'git add .').
-
-
-	inline bool AddEverything(std::string const& repo) {
-
-		std::string const& command = GIT_COMMAND_ADD + ".";
-
-		return System::ExecuteCD(repo, command) == 0;
+	inline bool AddAll(fs::path const& repo) {
+		return Run(repo, {"add", "."}) == 0;
 	}
 
-	inline bool Fetch(std::string const& repo, std::string const& branch) {
-
-		std::string const command = GIT_COMMAND_FETCH + branch;
-
-		return System::ExecuteCD(repo, command) == 0;
+	inline bool AddEverything(fs::path const& repo) {
+		return AddAll(repo);
 	}
 
-	inline bool RemoteAdd(std::string const& repository) {
-
-		std::string const command = GIT_COMMAND_REMOTE_ADD + repository;
-
-		return System::ExecuteCD(repository, command) == 0;
+	inline int StagedStatus(fs::path const& repo) {
+		return Run(repo, {"diff", "--cached", "--quiet"}, true);
 	}
 
-	inline bool Checkout(std::string const& repo, std::string const& branch) {
-
-		std::string const command = GIT_COMMAND_CHECKOUT + branch;
-
-		return System::ExecuteCD(repo, command) == 0;
+	inline bool Fetch(fs::path const& repo, std::string const& remote) {
+		return Run(repo, {"fetch", "--", remote}) == 0;
 	}
 
-	// Merges a remote branch into the current branch.
-	// Redirects output to a file so merge conflicts can be detected later.
-
-
-	inline bool Merge(std::string const& repo, std::string const& branch, std::string const& result_file) {
-
-		std::string const command = GIT_COMMAND_MERGE + "\"origin/" + branch + "\" > \"" + result_file + "\" 2>&1";
-
-		return System::ExecuteCD(repo, command) == 0;
+	inline bool RemoteAdd(fs::path const& repo, std::string const& repository) {
+		return Run(repo, {"remote", "add", "--", "origin", repository}) == 0;
 	}
 
-	// Pulls updates from a remote branch and logs the output to a file.
-
-
-	inline bool Pull(std::string const& repo, std::string const& branch, std::string const& result_file) {
-
-		std::string const command = GIT_COMMAND_PULL + "origin \"" + branch + "\" > \"" + result_file + "\" 2>&1";
-
-		return System::ExecuteCD(repo, command) == 0;
+	inline bool Checkout(fs::path const& repo, std::string const& branch) {
+		return Run(repo, {"checkout", branch, "--"}) == 0;
 	}
 
-	inline bool Commit(std::string const& repo, bool const& silent) {
-		return System::ExecuteCD(repo, GIT_COMMAND_COMMIT, silent) == 0;
+	inline bool Merge(fs::path const& repo, std::string const& branch, fs::path const& result_file) {
+		DAIXProcess::Options options;
+		options.working_directory = repo;
+		options.output = result_file;
+		options.merge_error = true;
+		return GitAuth::Run({"merge", "--", "origin/" + branch}, std::move(options)) == 0;
 	}
 
-	// Creates a commit with a custom message. Supports silent execution.
-
-
-	inline bool CommitWithMessage(std::string const& repo, std::string const& message, bool const& silent) {
-		return System::ExecuteCD(repo, GIT_COMMAND_COMMIT + "-m \"" + message + "\"", silent) == 0;
+	inline bool Pull(fs::path const& repo, std::string const& branch, fs::path const& result_file) {
+		DAIXProcess::Options options;
+		options.working_directory = repo;
+		options.output = result_file;
+		options.merge_error = true;
+		return GitAuth::Run({"pull", "--", "origin", branch}, std::move(options)) == 0;
 	}
 
-	inline bool Push(std::string const& repo, std::string const& remote, std::string const& branch) {
-		return System::ExecuteCD(repo, GIT_COMMAND_PUSH + remote + " " + branch) == 0;
+	inline bool Commit(fs::path const& repo, bool silent = false) {
+		return Run(repo, {"commit"}, silent) == 0;
 	}
 
-	inline bool AddAll(std::string const& repo) {
-		return System::ExecuteCD(repo, GIT_COMMAND_ADD + ".") == 0;
+	inline bool CommitWithMessage(fs::path const& repo, std::string const& message, bool silent = false) {
+		return Run(repo, {"commit", "-m", message}, silent) == 0;
 	}
 
-	// Creates an annotated tag with a message.
-
-
-	inline bool Tag(std::string const& repo, std::string const& version, std::string const& message) {
-		return System::ExecuteCD(repo, GIT_COMMAND_TAG + version + " -m \"" + message + "\"") == 0;
+	inline bool Push(fs::path const& repo, std::string const& remote, std::string const& branch) {
+		return Run(repo, {"push", "--", remote, branch}) == 0;
 	}
 
-	// Pushes a tag to the remote repository (origin).
+	inline bool Tag(fs::path const& repo, std::string const& version, std::string const& message) {
+		return Run(repo, {"tag", "-a", "-m", message, "--", version}) == 0;
+	}
 
-
-	inline bool PushTag(std::string const& repo, std::string const& tag_name) {
-		return System::ExecuteCD(repo, GIT_COMMAND_PUSH_TAG + tag_name) == 0;
+	inline bool PushTag(fs::path const& repo, std::string const& tag) {
+		return Push(repo, "origin", tag);
 	}
 }

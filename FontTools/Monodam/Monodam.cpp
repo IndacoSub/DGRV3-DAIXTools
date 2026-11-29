@@ -157,46 +157,23 @@ int main() {
 			LOG("Copied " + libassimp_before.string() + " to " + libassimp_after.string(), HERE, "Monodam");
 		}
 
-#ifdef _WIN32
-		std::string const command = "\"" + htfont_after.string() + "\" --pack " + cur_folder.string();
-#else
-		std::string const command = htfont_after.string() + " --pack " + cur_folder.string();
-#endif
-		Common::executeBatch(command.c_str());
-
-		// Now .srd and .srdv have been created
-		// Spoiler: .srd is .stx
-
-		std::string const stx = (program_folder / (font_name + ".stx")).string();
-		std::string const srd = (program_folder / (font_name + ".srd")).string();
-		std::string const srdv = (program_folder / (font_name + ".srdv")).string();
-
-		if (std::filesystem::exists(stx)) {
-#ifdef _WIN32
-			DeleteFileA(stx.c_str());
-#else
-			Common::executeBatch(("rm " + stx).c_str());
-#endif
+		int const pack_status = DAIXProcess::RunProgram(htfont_after, {"--pack", DAIXProcess::PathArgument(cur_folder)});
+		std::filesystem::remove(htfont_after);
+		std::filesystem::remove(libassimp_after);
+		if (pack_status != 0) {
+			LOG("ERROR: HTFont failed for " + cur_folder.string(), HERE, "Monodam");
+			return EXIT_FAILURE;
 		}
 
-		// Convert .srd → .stx.
-		// HTFont produces .srd, but the game expects .stx.
-		// .srdv is kept as-is.
-
-
-#ifdef _WIN32
-		MoveFileA(srd.c_str(), stx.c_str());
-		DeleteFileA(htfont_after.string().c_str());
-		if (std::filesystem::exists(libassimp_after)) {
-			DeleteFileA(libassimp_after.string().c_str());
+		// HTFont creates the SRD the game needs under the STX extension.
+		auto const stx = program_folder / (font_name + ".stx");
+		auto const srd = program_folder / (font_name + ".srd");
+		auto const srdv = program_folder / (font_name + ".srdv");
+		std::error_code move_error;
+		if (!DAIXFiles::ReplaceFile(srd, stx, move_error)) {
+			LOG("ERROR: Could not install " + stx.string() + ": " + move_error.message(), HERE, "Monodam");
+			return EXIT_FAILURE;
 		}
-#else
-		Common::executeBatch(("mv " + srd + " " + stx).c_str());
-		Common::executeBatch(("rm " + (htfont_after.string())).c_str());
-		if (std::filesystem::exists(libassimp_after)) {
-			Common::executeBatch(("rm " + (libassimp_after.string())).c_str());
-		}
-#endif
 
 		if (Common::StringContains(file_str, "game_resident")) {
 			continue;
@@ -234,15 +211,17 @@ int main() {
 		// Insert the newly generated .stx and .srdv into the correct SPC archive.
 		// SpcTool handles the binary insertion and repacking.
 
-#ifdef _WIN32
-		std::string const command2 = "\"" + spctool_loc.string() + "\" " + spc_str + " " + stx;
-		std::string const command3 = "\"" + spctool_loc.string() + "\" " + spc_str + " " + srdv;
-#else
-		std::string const command2 = spctool_loc.string() + " " + spc_str + " insert " + stx;
-		std::string const command3 = spctool_loc.string() + " " + spc_str + " insert " + srdv;
+		for (auto const& payload : {stx, srdv}) {
+			std::vector<std::string> arguments{DAIXProcess::PathArgument(spc_str)};
+#ifndef _WIN32
+			arguments.push_back("insert");
 #endif
-		Common::executeBatch(command2.c_str());
-		Common::executeBatch(command3.c_str());
+			arguments.push_back(DAIXProcess::PathArgument(payload));
+			if (DAIXProcess::RunProgram(spctool_loc, arguments) != 0) {
+				LOG("ERROR: SpcTool could not insert " + payload.string() + " in " + spc_str, HERE, "Monodam");
+				return EXIT_FAILURE;
+			}
+		}
 		LOG("\n", HERE, "Monodam");
 
 		LOG("Adding to the list: " + spc_str, HERE, "Monodam");

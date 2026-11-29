@@ -67,6 +67,8 @@
 
 #include "process.h"
 
+#include "../../Shared/Config.h"
+#include "../../Shared/Archive.h"
 #include "common.h"
 #include "vgit_utils.h"
 
@@ -80,42 +82,20 @@
 
 namespace Process {
 	namespace {
-		std::string Trim(std::string value) {
-			auto const first = value.find_first_not_of(" \t\r\n");
-			if (first == std::string::npos) return {};
-			auto const last = value.find_last_not_of(" \t\r\n");
-			return value.substr(first, last - first + 1);
-		}
-
-		std::string Lower(std::string value) {
-			std::transform(value.begin(), value.end(), value.begin(),
-				[](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-			return value;
-		}
-
-		std::optional<bool> ReadBooleanOption(fsys::path const& config_file, std::string const& name) {
-			std::ifstream input(config_file);
-			if (!input) return std::nullopt;
-
-			std::optional<bool> result;
-			std::string line;
-			while (std::getline(input, line)) {
-				auto const equals = line.find('=');
-				if (equals == std::string::npos || Lower(Trim(line.substr(0, equals))) != Lower(name)) continue;
-				std::string const value = Lower(Trim(line.substr(equals + 1)));
-				std::optional<bool> parsed;
-				if (value == "true") parsed = true;
-				else if (value == "false") parsed = false;
-				if (!parsed || (result && *result != *parsed)) return std::nullopt;
-				result = parsed;
-			}
-			return result;
-		}
-
 		bool ConfigMatchesPlatform(fsys::path const& config_file, Platform platform) {
-			auto const use_switch = ReadBooleanOption(config_file, "UseSwitchConfiguration");
-			auto const use_xbox = ReadBooleanOption(config_file, "UseXboxConfiguration");
-			if (!use_switch || !use_xbox) {
+			std::ifstream input(config_file);
+			if (!input) {
+				std::cerr << "Could not open configuration " << config_file << "." << std::endl;
+				return false;
+			}
+			auto const options = SharedConfig::ReadOptions(input);
+			if (input.bad() || !input.eof()) {
+				std::cerr << "Could not read configuration " << config_file << " completely." << std::endl;
+				return false;
+			}
+			auto const use_switch = options.GetBoolean("UseSwitchConfiguration");
+			auto const use_xbox = options.GetBoolean("UseXboxConfiguration");
+			if (!use_switch.has_value() || !use_xbox.has_value()) {
 				std::cerr << "Configuration is missing valid UseSwitchConfiguration/UseXboxConfiguration values: "
 					<< config_file << std::endl;
 				return false;
@@ -236,345 +216,89 @@ namespace Process {
 		}
 	}
 
-	// RunTextTools()
-	// Launches the TextTools pipeline (StackedBooks) for the selected platform.
-	//
-	// Steps:
-	//   1. Determine which TextTools config folder to use
-	//      - PC: ForDaily / ForDailyPrivate / TextInjector / TextRandomizer
-	//      - Switch: TextInjectorForSwitch
-	//      - Xbox: TextInjectorForXbox
-	//
-	//   2. Extract Tools.7z (or Tools_Linux.7z) into the working directory
-	//   3. Copy the selected config folder into the working directory
-	//   4. Run StackedBooks.exe (or ./StackedBooks)
-	//
-	// DAILY uses this to generate:
-	//   • Baked text files
-	//   • Logs
-	//   • Translation output
+	namespace {
+		bool RunBundle(fsys::path const& tools_repo, fsys::path const& staging,
+			std::string const& tool, std::string const& config_name, std::string const& entry,
+			std::vector<std::string> const& arguments = {}) {
+			if (!config_name.empty() && (!IsConfigDirectoryName(config_name) ||
+				!fsys::is_directory(tools_repo / config_name))) {
+				std::cerr << tool << " configuration directory not found or invalid: " << config_name << std::endl;
+				return false;
+			}
+			if (!config_name.empty()) std::cout << "Selected " << tool << " configuration: " << config_name << std::endl;
+
+			auto const bundle = tools_repo / tool;
+			auto const archive = bundle / DAIXArchive::PlatformArchiveName("Tools");
+			if (!fsys::is_regular_file(archive)) {
+				std::cerr << tool << " archive not found: " << archive << std::endl;
+				return false;
+			}
+			DAIXProcess::Options options;
+			options.working_directory = staging;
+			auto const seven_zip = DAIXArchive::SevenZipExecutable(bundle);
+			if (DAIXArchive::Extract(seven_zip, archive, staging, {"-mtc=off", "-aoa", "-y"}, options) != 0) {
+				std::cerr << tool << " archive extraction failed: " << archive << std::endl;
+				return false;
+			}
+
+			std::error_code error;
+			if (!config_name.empty() && !DAIXFiles::CopyDirectory(tools_repo / config_name, staging, error)) {
+				std::cerr << tool << " configuration copy failed: " << error.message() << std::endl;
+				return false;
+			}
+#ifndef _WIN32
+			if (Common::executeBatch("chmod -R +x *", staging) != 0) return false;
+#endif
+			auto const executable = staging / DAIXProcess::ExecutableName(entry);
+			if (!fsys::is_regular_file(executable)) {
+				std::cerr << "Could not find program: " << executable << std::endl;
+				return false;
+			}
+			int const status = DAIXProcess::RunProgram(executable, arguments, options);
+			if (status != 0) {
+				std::cerr << entry << " exited with status " << status << "." << std::endl;
+				return false;
+			}
+			std::cout << tool << " OK" << std::endl;
+			return true;
+		}
+	}
 
 	bool RunTextTools(fsys::path const& where, fsys::path const& current_dir, Platform const& p) {
-
-		std::string const ConfigPath = TextConfigFor(where, p);
-		fsys::path const config_dir = where / ConfigPath;
-		if (!fsys::is_directory(config_dir)) {
-			std::cerr << "TextTools configuration directory not found: " << config_dir << std::endl;
-			return false;
-		}
-
-		std::cout << "Selected text config: " << (ConfigPath.length() > 0 ? ConfigPath : "Invalid Config") << std::endl;
-		std::cout << std::endl;
-
-		// Extract Tools.7z using 7za.exe (Windows) or /usr/bin/7za (Linux).
-
-		fsys::path const _7zipa = where / EncryptString("TextTools") / EncryptString("7za.exe");
-#ifdef _WIN32
-		if (!fsys::exists(_7zipa)) {
-			std::cout << "7za not found (" + _7zipa.string() + ") !" << std::endl;
-			return false;
-		}
-#endif
-
-#ifdef _WIN32
-		std::string const tools_name = "Tools.7z";
-#else
-		std::string const tools_name = "Tools_Linux.7z";
-#endif
-
-		fsys::path const archive = where / EncryptString("TextTools") / tools_name;
-		if (!fsys::is_regular_file(archive)) {
-			std::cerr << "TextTools archive not found: " << archive << std::endl;
-			return false;
-		}
-		std::string const _7zfile = archive.string();
-
-#ifdef _WIN32
-		std::string const _7zacall = "\"" + _7zipa.string() + "\"";
-		std::string const _7zcommand = _7zacall + std::string{ " x " } + std::string{ "-mtc=off " } + "\"" + _7zfile + "\" -o\"" + current_dir.string() + "\" -aoa -y";
-#else
-		std::string const _7zacall = "7za";
-		std::string const _7zcommand = _7zacall + " x -mtc=off \"" + _7zfile + "\" -o\"" + current_dir.string() + "\" -aoa -y";
-#endif
-		std::cout << "7z command: " << _7zcommand << std::endl;
-		if (Common::executeBatch(_7zcommand.c_str(), current_dir) != 0) {
-			std::cerr << "TextTools archive extraction failed: " << archive << std::endl;
-			return false;
-		}
-
-		std::cout << "7z operation completed successfully!" << std::endl;
-
-		// Copy the selected configuration folder into the working directory.
-
-		fsys::copy(config_dir, current_dir, fsys::copy_options::recursive | fsys::copy_options::overwrite_existing);
-
-		std::cout << "Configuration copied!" << std::endl;
-
-		// Run StackedBooks (TextTools main executable).
-
-#ifdef _WIN32
-		std::string const ext = ".exe";
-		std::string const before = "";
-#else
-		if (Common::executeBatch("chmod -R +x *", current_dir) != 0) return false;
-
-		std::string const ext = "";
-		std::string const before = "./";
-#endif
-
-		std::string const command = before + EncryptString("StackedBooks") + ext;
-
-		fsys::path commandfs((current_dir / command));
-		if (!fsys::exists(commandfs)) {
-			std::cout << "Could not find any program to launch: " << commandfs.string() << std::endl;
-			return false;
-		}
-		std::cout << "Running TextTools..." << std::endl;
-
-		if (Common::executeBatch(command.c_str(), current_dir) != 0) {
-			std::cerr << "StackedBooks exited with an error." << std::endl;
-			return false;
-		}
-
-		std::cout << "Text OK" << std::endl;
-		return true;
+		auto const config = TextConfigFor(where, p);
+		return !config.empty() && RunBundle(where, current_dir, "TextTools", config, "StackedBooks");
 	}
-
-	// RunImageTools()
-	// Launches the ImageTools pipeline (Pianist) for the selected platform.
-	//
-	// Steps:
-	//   1. Determine which ImageTools config folder to use
-	//      - PC: ImageInjector
-	//      - Switch: ImageInjectorForSwitch
-	//      - Xbox: ImageInjectorForXbox
-	//
-	//   2. Extract Tools.7z (or Tools_Linux.7z)
-	//   3. Copy the selected config folder
-	//   4. Run Pianist.exe (or ./Pianist)
-	//
-	// DAILY uses this to generate:
-	//   • ModifiedFiles-GFX
-	//   • Distribute-GFX
-	//   • SPC/AB patches for graphics
-
 
 	bool RunImageTools(fsys::path const& where, fsys::path const& current_dir, Platform const& p) {
-
-		std::string const ConfigPath = ImageConfigFor(p);
-		fsys::path const config_dir = where / ConfigPath;
-		if (!fsys::is_directory(config_dir)) {
-			std::cerr << "ImageTools configuration directory not found: " << config_dir << std::endl;
-			return false;
-		}
-
-		std::cout << "Selected config: " << (ConfigPath.length() > 0 ? ConfigPath : "Invalid Config") << std::endl;
-
-		// Extract Tools.7z for ImageTools.
-
-		fsys::path const _7zipa = where / EncryptString("ImageTools") / EncryptString("7za.exe");
-#ifdef _WIN32
-		if (!fsys::exists(_7zipa)) {
-			std::cout << "7za not found!" << std::endl;
-			return false;
-		}
-#endif
-
-#ifdef _WIN32
-		std::string const tools_name = "Tools.7z";
-#else
-		std::string const tools_name = "Tools_Linux.7z";
-#endif
-
-		fsys::path const archive = where / EncryptString("ImageTools") / tools_name;
-		if (!fsys::is_regular_file(archive)) {
-			std::cerr << "ImageTools archive not found: " << archive << std::endl;
-			return false;
-		}
-		std::string const _7zfile = archive.string();
-
-#ifdef _WIN32
-		std::string const _7zacall = "\"" + _7zipa.string() + "\"";
-		std::string const _7zcommand = _7zacall + std::string{ " x " } + std::string{ "-mtc=off " } + "\"" + _7zfile + "\" -o\"" + current_dir.string() + "\" -aoa -y";
-#else
-		std::string const _7zacall = "7za";
-		std::string const _7zcommand = _7zacall + " x -mtc=off \"" + _7zfile + "\" -o\"" + current_dir.string() + "\" -aoa -y";
-#endif
-
-		std::cout << "7z command: " << _7zcommand << std::endl;
-		if (Common::executeBatch(_7zcommand.c_str(), current_dir) != 0) {
-			std::cerr << "ImageTools archive extraction failed: " << archive << std::endl;
-			return false;
-		}
-
-		// Copy the selected ImageTools configuration.
-
-		fsys::copy(config_dir, current_dir, fsys::copy_options::recursive | fsys::copy_options::overwrite_existing);
-
-		// Run Pianist (ImageTools orchestrator).
-
-#ifdef _WIN32
-		std::string const ext = ".exe";
-		std::string const before = "";
-#else
-		if (Common::executeBatch("chmod -R +x *", current_dir) != 0) return false;
-
-		std::string const ext = "";
-		std::string const before = "./";
-#endif
-
-		std::string const command = before + EncryptString("Pianist") + ext;
-
-		if (!fsys::exists((current_dir / command))) {
-			std::cout << "Could not find any program to launch: " << command << std::endl;
-			return false;
-		}
-
-		if (Common::executeBatch(command.c_str(), current_dir) != 0) {
-			std::cerr << "Pianist exited with an error." << std::endl;
-			return false;
-		}
-
-		std::cout << "Images OK" << std::endl;
-
-		return true;
+		auto const config = ImageConfigFor(p);
+		return !config.empty() && RunBundle(where, current_dir, "ImageTools", config, "Pianist");
 	}
-
-	// RunFontTools()
-	// Launches the FontTools pipeline (Monokuma) for the selected platform.
-	//
-	// Notes:
-	//   • Only PC and Xbox are supported.
-	//   • Switch is explicitly unsupported.
-	//   • ConfigPath is optional; DAILY normally runs FontTools without a config.
-	//
-	// Steps:
-	//   1. Extract Tools.7z (or Tools_Linux.7z)
-	//   2. Copy the selected config folder (if any)
-	//   3. Run Monokuma.exe (or ./Monokuma)
-	//
-	// DAILY uses this to generate:
-	//   • ModifiedFiles-Font
-	//   • Distribute-Font
-	//   • Updated gr_font.7z inside the configured base-content repository
 
 	bool RunFontTools(fsys::path const& where, fsys::path const& current_dir, Platform const& p,
 		std::string const& repo_owner, std::string const& base_repo_name) {
+		if (specific_font_config.empty() && p != Platform::PC && p != Platform::Xbox) {
+			std::cerr << "Font tools incompatible" << std::endl;
+			return false;
+		}
 
-		std::string ConfigPath = specific_font_config;
-
-		if (ConfigPath.empty()) {
-			switch (p) {
-			case Platform::PC:
-				//ConfigPath = "FontTools";
-				break;
-			case Platform::Xbox:
-				//ConfigPath = "FontTools";
-				break;
-			case Platform::Switch:
-			default:
-				std::cout << "Font tools incompatible" << std::endl;
-				// Font tools incompatible
+		auto const base_checkout = current_dir / base_repo_name;
+		auto const base_assets = base_checkout / "base_spc";
+		if (!fsys::is_directory(base_assets)) {
+			if (fsys::exists(base_checkout)) {
+				std::cerr << "FontTools found an incomplete base asset checkout at " << base_checkout << std::endl;
+				return false;
+			}
+			auto const url = VGitUtils::GetActualRepoURL(repo_owner, base_repo_name);
+			if (!VGit::CloneRepositoryMain(url, current_dir, base_checkout) || !fsys::is_directory(base_assets)) {
+				std::cerr << "Could not prepare the base SPC files required by FontTools: " << base_assets << std::endl;
 				return false;
 			}
 		}
-		fsys::path const dgrv3_base = current_dir / base_repo_name / "base_spc";
-		if (!fsys::is_directory(dgrv3_base)) {
-			fsys::path const dgrv3_repo = current_dir / base_repo_name;
-			if (fsys::exists(dgrv3_repo)) {
-				std::cerr << "FontTools found an incomplete base asset checkout; expected files at: " << dgrv3_base << std::endl;
-				return false;
-			}
-			std::string const dgrv3_url = VGitUtils::GetActualRepoURL(repo_owner, base_repo_name);
-			std::string const clone_command = "git clone --recursive \"" + dgrv3_url + "\" \"" + dgrv3_repo.string() + "\"";
-			if (System::ExecuteCD(current_dir.string(), clone_command) != 0 || !fsys::is_directory(dgrv3_base)) {
-				std::cerr << "Could not prepare the base SPC files required by FontTools: " << dgrv3_base << std::endl;
-				return false;
-			}
-		}
-		if (!fsys::is_regular_file(dgrv3_base / "gr_font.7z")) {
-			std::cerr << "FontTools is missing the base gr_font.7z archive: " << (dgrv3_base / "gr_font.7z") << std::endl;
-			return false;
-		}
-		if (!ConfigPath.empty() && !fsys::is_directory(where / ConfigPath)) {
-			std::cerr << "FontTools configuration directory not found: " << (where / ConfigPath) << std::endl;
+		if (!fsys::is_regular_file(base_assets / "gr_font.7z")) {
+			std::cerr << "FontTools is missing the base archive: " << (base_assets / "gr_font.7z") << std::endl;
 			return false;
 		}
 
-		std::cout << "Selected config: " << (ConfigPath.length() > 0 ? ConfigPath : "Invalid Config") << std::endl;
-
-		// Extract Tools.7z for FontTools.
-
-		fsys::path const _7zipa = where / EncryptString("FontTools") / EncryptString("7za.exe");
-#ifdef _WIN32
-		if (!fsys::exists(_7zipa)) {
-			std::cout << "7za not found!" << std::endl;
-			return false;
-		}
-#endif
-
-#ifdef _WIN32
-		std::string const tools_name = "Tools.7z";
-#else
-		std::string const tools_name = "Tools_Linux.7z";
-#endif
-
-		fsys::path const archive = where / EncryptString("FontTools") / tools_name;
-		if (!fsys::is_regular_file(archive)) {
-			std::cerr << "FontTools archive not found: " << archive << std::endl;
-			return false;
-		}
-		std::string const _7zfile = archive.string();
-
-#ifdef _WIN32
-		std::string const _7zacall = "\"" + _7zipa.string() + "\"";
-		std::string const _7zcommand = _7zacall + std::string{ " x " } + std::string{ "-mtc=off " } + "\"" + _7zfile + "\" -o\"" + current_dir.string() + "\" -aoa -y";
-#else
-		std::string const _7zacall = "7za";
-		std::string const _7zcommand = _7zacall + " x -mtc=off \"" + _7zfile + "\" -o\"" + current_dir.string() + "\" -aoa -y";
-#endif
-
-		std::cout << "7z command: " << _7zcommand << std::endl;
-		if (Common::executeBatch(_7zcommand.c_str(), current_dir) != 0) {
-			std::cerr << "FontTools archive extraction failed: " << archive << std::endl;
-			return false;
-		}
-
-		// Copy risky config folder (if provided).
-
-		std::cout << "Attempting risky copy" << std::endl;
-
-		if (!ConfigPath.empty()) {
-			fsys::copy(where / ConfigPath, current_dir, fsys::copy_options::recursive | fsys::copy_options::overwrite_existing);
-		}
-
-		// Run Monokuma (FontTools orchestrator).
-
-#ifdef _WIN32
-		std::string const ext = ".exe";
-		std::string const before = "";
-#else
-		if (Common::executeBatch("chmod -R +x *", current_dir) != 0) return false;
-
-		std::string const ext = "";
-		std::string const before = "./";
-#endif
-
-		std::string const command = before + EncryptString("Monokuma") + ext;
-
-		if (!fsys::is_regular_file(current_dir / command)) {
-			std::cout << "Could not find any program to launch!" << std::endl;
-			return false;
-		}
-
-		std::string const command_with_config = command + " --base-repo \"" + base_repo_name + "\"";
-		if (Common::executeBatch(command_with_config.c_str(), current_dir) != 0) {
-			std::cerr << "Monokuma exited with an error." << std::endl;
-			return false;
-		}
-
-		std::cout << "Font OK" << std::endl;
-
-		return true;
+		return RunBundle(where, current_dir, "FontTools", specific_font_config, "Monokuma", {"--base-repo", base_repo_name});
 	}
 }

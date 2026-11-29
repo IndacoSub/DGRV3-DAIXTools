@@ -7,7 +7,6 @@
 // compile_console.h declares the function prototypes and shared state used by
 // Maid’s Nintendo Switch / Unity image compilation pipeline. It defines:
 //
-//   • The ABOrAssetCompiled atomic counter for multithreaded progress tracking
 //   • PreprocessPNG() for scanning PNG/TGA files and resolving their target
 //     Unity AssetBundle/sharedassets containers
 //   • CompileImages() for batching and compiling Unity assets
@@ -22,16 +21,19 @@
 #pragma once
 
 #include "Maid.h"
+#include "../Common/Download.h"
 
 namespace Console {
 
-	inline std::atomic<std::uint64_t> ABOrAssetCompiled = 0;
-
-	bool CompileConsole(std::filesystem::path const& current_dir, std::string const& repo, std::string const& basefolder);
-	std::vector<Common::FileStructure> PreprocessPNG(std::filesystem::path const& dgrv3path, std::filesystem::path const& where, std::string const& repo, std::vector<std::string>& seen);
-	bool CompileImages(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string> const& seen);
-	bool DownloadABOrAsset(std::string const& output_file, std::string const& dl_repo_path, int const& tryno);
+	bool CompileConsole(std::filesystem::path const& current_dir, ImageAssets::Layout const& layout,
+		std::optional<ImageAssets::DownloadSource> const& source);
+	std::vector<Common::FileStructure> PreprocessPNG(std::filesystem::path const& dgrv3path, std::filesystem::path const& where, std::vector<std::string>& seen);
+	bool CompileImages(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string> const& seen,
+		std::filesystem::path const& root, std::optional<ImageAssets::DownloadSource> const& source);
+	bool DownloadABOrAsset(ImageAssets::DownloadSource const& source, std::filesystem::path const& root,
+		std::filesystem::path const& destination);
 	Common::SplitType SortEntriesByABOrAsset(std::vector<Common::FileStructure> const& entries, std::vector<std::string> const& container_list);
-	void CalculateAllEntriesABOrAsset(std::vector<Common::FileStructure> const& entries);
-	void CalculateABOrAsset(std::filesystem::path const& uafgj_loc, std::string const& input_file, std::string const& container);
+	bool CalculateAllEntriesABOrAsset(std::vector<Common::FileStructure> const& entries, DAIXProcess::Deadline deadline);
+	bool CalculateABOrAsset(std::filesystem::path const& location, std::string const& input_file, std::string const& container,
+		DAIXProcess::Deadline deadline = {});
 }

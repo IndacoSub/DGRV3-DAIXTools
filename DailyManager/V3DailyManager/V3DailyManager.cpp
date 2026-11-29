@@ -94,6 +94,7 @@
 #include "process.h"
 #include "distribution.h"
 #include "../../Shared/GitAuth.h"
+#include "../../Shared/Strings.h"
 
 inline bool any_arg = false;
 
@@ -101,13 +102,6 @@ void HandleArgs(std::vector<std::string> const& arg_list);
 int Start(int argc, char** argv);
 
 namespace {
-	bool IsRepositorySegment(std::string const& value) {
-		if (value.empty() || value == "." || value == ".." || value.front() == '-') return false;
-		return std::all_of(value.begin(), value.end(), [](unsigned char c) {
-			return std::isalnum(c) || c == '-' || c == '_' || c == '.';
-		});
-	}
-
 	bool IsManagerOwnedStagingPath(fsys::path const& path, fsys::path const& launch_dir) {
 		std::error_code ec;
 		fsys::path const relative = fsys::relative(path, launch_dir, ec);
@@ -350,7 +344,7 @@ void HandleArgs(std::vector<std::string> const& arg_list) {
 		}
 		else if (arg == "--repo-owner") {
 			std::string value;
-			if (!next_arg_available(value) || !IsRepositorySegment(value)) {
+			if (!next_arg_available(value) || !DAIXStrings::IsRepositorySegment(value)) {
 				throw std::invalid_argument("--repo-owner requires a valid GitHub owner name.");
 			}
 			repo_owner = value;
@@ -359,7 +353,7 @@ void HandleArgs(std::vector<std::string> const& arg_list) {
 		}
 		else if (arg == "--base-repo") {
 			std::string value;
-			if (!next_arg_available(value) || !IsRepositorySegment(value)) {
+			if (!next_arg_available(value) || !DAIXStrings::IsRepositorySegment(value)) {
 				throw std::invalid_argument("--base-repo requires a valid repository name.");
 			}
 			base_repo_name = value;

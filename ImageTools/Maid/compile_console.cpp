@@ -18,23 +18,23 @@
 // sharedassets files (.assets). This pipeline mirrors the structure of the PC
 // workflow but adapts it to Unity’s asset system.
 
-#include <regex>
 #include <thread>
 
 #include "compile_console.h"
 
-#include "../Common/Cloud.h"
 #include "../Common/Common.h"
-#include "../../Shared/GitAuth.h"
+#include "../../Shared/Strings.h"
 
 namespace Console {
 
 	// Main entry point for console (Switch/Unity) image compilation.
 	// Console builds use Unity AssetBundles (.ab) and sharedassets files instead of SPC/SRD.
 
-	bool CompileConsole(std::filesystem::path const& current_dir, std::string const& repo, std::string const& basefolder) {
+	bool CompileConsole(std::filesystem::path const& current_dir, ImageAssets::Layout const& layout,
+		std::optional<ImageAssets::DownloadSource> const& source) {
 
-		std::filesystem::path const dgrv3path = current_dir / repo;
+		std::filesystem::path const dgrv3path = current_dir / layout.graphics_repository;
+		auto const root = dgrv3path / layout.base_folder / layout.download_repository;
 
 		std::vector<std::string> seen{};
 
@@ -42,12 +42,12 @@ namespace Console {
 		// Scan the graphics repository for PNG/TGA files and determine which AssetBundle
 		// or sharedassets file each one belongs to. Builds the FileStructure list.
 
-		std::vector<Common::FileStructure> const fs_vec = PreprocessPNG(dgrv3path, dgrv3path / basefolder / Cloud::dl_repo_name, repo, std::ref(seen));
+		std::vector<Common::FileStructure> const fs_vec = PreprocessPNG(dgrv3path, root, std::ref(seen));
 
 		// Compile all modified PNGs into their corresponding AssetBundles or sharedassets files.
-		if (!CompileImages(fs_vec, seen)) return false;
+		if (!CompileImages(fs_vec, seen, root, source)) return false;
 
-		auto assets = dgrv3path / basefolder / Cloud::dl_repo_name / "Data" / "sharedassets0.assets";
+		auto assets = root / "Data" / "sharedassets0.assets";
 
 		// List of font files to inject
 		// Unity fonts must be manually injected into sharedassets0.assets.
@@ -67,7 +67,7 @@ namespace Console {
 
 		for (const auto& font : fonts) {
 			if (std::filesystem::exists(font) && std::filesystem::exists(assets)) {
-				CalculateABOrAsset(current_dir, font.string(), assets.string());
+				if (!CalculateABOrAsset(current_dir, font.string(), assets.string())) return false;
 			}
 			else {
 				LOG("Skipping font injection: missing " + font.string() + " or " + assets.string(), HERE, "Maid");
@@ -80,12 +80,13 @@ namespace Console {
 	// Compile all AssetBundles / sharedassets files referenced by PNGs.
 	// Handles downloading missing files (FileOnDemand), sorting, and multithreaded processing.
 
-	bool CompileImages(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string> const& seen) {
+	bool CompileImages(std::vector<Common::FileStructure> const& fs_vec, std::vector<std::string> const& seen,
+		std::filesystem::path const& root, std::optional<ImageAssets::DownloadSource> const& source) {
 
 		// FileOnDemand: download only the specific AssetBundles needed for compilation
 		// instead of cloning the entire graphics repository.
 
-		if (Configuration::ConfigMap["FileOnDemand"]) {
+		if (source) {
 			LOG("Downloading ABs / Assets...", HERE, "Maid");
 
 			// Iterate through files that have been "seen"
@@ -94,7 +95,7 @@ namespace Console {
 
 			for (auto const& file : seen) {
 				if (!std::filesystem::exists(file)) {
-					if (!DownloadABOrAsset(file, file, 0)) return false;
+					if (!DownloadABOrAsset(*source, root, file)) return false;
 				}
 			}
 		}
@@ -108,34 +109,7 @@ namespace Console {
 
 		LOG("Calculating " + std::to_string(split_ab.size()) + " ABs / Assets...", HERE, "Maid");
 
-		auto const start_time = std::chrono::system_clock::now();
-
-		// Compile each AssetBundle in parallel if enabled.
-		// Each thread processes all PNGs belonging to a single container.
-
-		for (std::uint64_t en = 0; en < split_ab.size(); ++en) {
-
-			if (Configuration::ConfigMap["MultithreadedCompilation"]) {
-				std::jthread{ &CalculateAllEntriesABOrAsset, split_ab[en] }.detach();
-			}
-			else {
-				CalculateAllEntriesABOrAsset(split_ab[en]);
-			}
-		}
-
-		// This whole block is "wait for ABs to compile"
-		// Wait for all threads to finish. Timeout after 5 minutes to avoid infinite hangs.
-
-		if (Configuration::ConfigMap["MultithreadedCompilation"]) {
-			while (ABOrAssetCompiled < split_ab.size()) {
-				auto const now = std::chrono::system_clock::now();
-				auto const diff = std::chrono::duration_cast<std::chrono::seconds>(now - start_time);
-				if (diff.count() > 300) {
-					LOG("ERROR: Too much time passed calculating ABs!", HERE, "Maid");
-					return false;
-				}
-			}
-		}
+		if (!Maid::CompileContainers(split_ab, std::chrono::seconds(300), CalculateAllEntriesABOrAsset)) return false;
 
 		LOG("Done!", HERE, "Maid");
 		return true;
@@ -144,7 +118,7 @@ namespace Console {
 	// Scan the repo for PNG/TGA files and determine their target AssetBundle or sharedassets file.
 	// Builds FileStructure entries and tracks which containers are needed.
 
-	std::vector<Common::FileStructure> PreprocessPNG(std::filesystem::path const& dgrv3path, std::filesystem::path const& where, std::string const& repo, std::vector<std::string>& seen) {
+	std::vector<Common::FileStructure> PreprocessPNG(std::filesystem::path const& dgrv3path, std::filesystem::path const& where, std::vector<std::string>& seen) {
 
 		std::vector<Common::FileStructure> fs_vec{};
 
@@ -183,26 +157,17 @@ namespace Console {
 				continue;
 			}
 
-			std::size_t const find_repo = file_str.find(repo);
-			if (find_repo == std::string::npos || find_repo == 0) {
-				continue;
-			}
+			auto relative = DAIXFiles::RelativePath(dgrv3path, file.path().parent_path());
+			if (relative.empty() || relative == ".") continue;
 
 			Common::FileStructure fs{};
 			fs.PNG_RepoName = file_str;
 			fs.PNG_ActualName = file_str;
 
-			// Convert repo-relative folder structure into the correct AssetBundle/sharedassets filename.
 			// Unity uses "sharedassetsX.assets" for engine assets and ".ab" for bundles.
-
-			std::string const file_str_nofile = std::filesystem::path(file_str).parent_path().string();
-			std::string normalized_folder = file_str_nofile.substr(find_repo);
-			normalized_folder = normalized_folder.substr(repo.length() + 1);
-			std::size_t const contains_shared = normalized_folder.find("sharedassets");
-			bool const is_asset = contains_shared != std::string::npos;
-			normalized_folder += (is_asset ? ".assets" : ".ab");
-
-			fs.AssetOrBundle_Filename = std::filesystem::path(where / normalized_folder).string();
+			bool const is_asset = relative.string().find("sharedassets") != std::string::npos;
+			relative += is_asset ? ".assets" : ".ab";
+			fs.AssetOrBundle_Filename = (where / relative).string();
 
 			std::string const a_or_b = fs.AssetOrBundle_Filename;
 			//std::transform(a_or_b.begin(), a_or_b.end(), a_or_b.begin(),
@@ -222,74 +187,25 @@ namespace Console {
 	// Download a single AssetBundle or sharedassets file from the cloud repo.
 	// Handles path normalization, case-insensitive retries, and copying into the working folder.
 
-	bool DownloadABOrAsset(std::string const& output_file, std::string const& dl_repo_path, int const& tryno) {
+	bool DownloadABOrAsset(ImageAssets::DownloadSource const& source, std::filesystem::path const& root,
+		std::filesystem::path const& destination) {
+		auto const relative = DAIXFiles::RelativePath(root, destination);
+		if (relative.empty() || relative == ".") return false;
 
-		std::string const dl_output = output_file;
-		std::string folder = dl_repo_path;
-		std::size_t const findrepo = folder.find(Cloud::dl_repo_name);
-		if (findrepo == std::string::npos) {
-			LOG("ERROR: Invalid download repository: " + Cloud::dl_repo_name + " (couldn't be find inside " + folder + ")!", HERE, "Maid");
-			return false;
+		auto const name = relative.filename().string();
+		auto const lowercase = relative.parent_path() / DAIXStrings::LowerAscii(name);
+		auto uppercase_name = name;
+		for (char& character : uppercase_name) {
+			if (character >= 'a' && character <= 'z') character = static_cast<char>(character - 'a' + 'A');
 		}
-		folder = folder.substr(findrepo);
-		folder = folder.substr(Cloud::dl_repo_name.length() + 1);
-		//folder = std::regex_replace(folder, std::regex("\\"), "//");
+		auto const uppercase = relative.parent_path() / uppercase_name;
+		std::vector<std::filesystem::path> candidates{relative};
+		if (lowercase != relative) candidates.push_back(lowercase);
+		if (uppercase != relative && uppercase != lowercase) candidates.push_back(uppercase);
+		if (ImageAssets::DownloadAsset(source, root, destination, candidates)) return true;
 
-		std::replace(folder.begin(), folder.end(), '\\', '/');
-
-		std::filesystem::path const output_parent = std::filesystem::path(output_file).parent_path();
-		if (!output_parent.empty()) std::filesystem::create_directories(output_parent);
-
-		// Download raw file from GitHub using authenticated curl request.
-		// Uses --retry to handle transient network failures.
-
-		std::string const url = "https://raw.githubusercontent.com/" + Cloud::DownloadRepoOwner() + "/" + Cloud::dl_repo_name + "/" + Cloud::dl_branch + "/" + folder;
-		std::error_code remove_error;
-		std::filesystem::remove(dl_output, remove_error);
-		int const download_status = GitAuth::RunCurl({ "--fail", "--silent", "--show-error", "--location", "--retry", "3", "--retry-delay", "1", "--create-dirs", "--output", dl_output, url });
-
-		// GitHub raw returns "404: Not Found" as file content, not HTTP status.
-		// Detect this to avoid treating invalid downloads as valid files.
-
-		bool const ab_exists = download_status == 0 && std::filesystem::is_regular_file(dl_output);
-
-		if (!ab_exists) {
-			LOG("ERROR: Couldn't download: " + folder, HERE, "Maid");
-			if (!dl_repo_path.empty() && tryno < 2) {
-				std::string input = dl_repo_path;
-				std::filesystem::path p(input);
-				std::string const filename = p.filename().string();
-				std::string out_allcaps = filename;
-				std::string out_nocaps = filename;
-				std::transform(out_allcaps.begin(), out_allcaps.end(), out_allcaps.begin(), [](unsigned char a) {return static_cast<char>(std::toupper(a)); });
-				std::transform(out_nocaps.begin(), out_nocaps.end(), out_nocaps.begin(), [](unsigned char a) {return static_cast<char>(std::tolower(a)); });
-				std::filesystem::path candidate = p.parent_path() / (tryno == 0 ? out_nocaps : out_allcaps);
-				if (tryno == 0 && candidate.string() == dl_repo_path) candidate = p.parent_path() / out_allcaps;
-				if (candidate.string() != dl_repo_path) return DownloadABOrAsset(candidate.string(), candidate.string(), tryno + 1);
-			}
-			LOG("ERROR: Complete failure when trying to download " + folder, HERE, "Maid");
-			return false;
-		}
-		else {
-			if (tryno > 0) {
-				LOG("Managed to download " + folder + " on the " + std::to_string(tryno) + " try!", HERE, "Maid");
-			}
-		}
-
-		std::string selected_out = dl_output;
-		selected_out = std::regex_replace(selected_out, std::regex(Cloud::dl_repo_name), "danganronpa_files_copy");
-		std::string const selout = std::filesystem::path(selected_out).parent_path().string();
-		std::filesystem::create_directories(selout);
-
-		try {
-			std::filesystem::copy_file(dl_output, selected_out, std::filesystem::copy_options::overwrite_existing);
-		}
-		catch (const std::filesystem::filesystem_error& e) {
-			LOG(std::string("ERROR copying file: ") + dl_output + " to " + selected_out + " - " + e.what(), HERE, "Maid");
-			return false;
-		}
-
-		return true;
+		LOG("ERROR: Could not download " + relative.string(), HERE, "Maid");
+		return false;
 	}
 
 	// Group FileStructure entries by their target AssetBundle/sharedassets file.
@@ -336,47 +252,20 @@ namespace Console {
 		return split;
 	}
 
-	// Compile all PNGs belonging to a single AssetBundle/sharedassets file.
-	// Calls UAFGJ for each PNG and increments the global counter.
-
-	void CalculateAllEntriesABOrAsset(std::vector<Common::FileStructure> const& entries) {
-
-		std::filesystem::path const current_dir = std::filesystem::current_path();
-
-		for (auto const& en : entries) {
-			CalculateABOrAsset(current_dir, en.PNG_ActualName, en.AssetOrBundle_Filename);
+	// Each worker processes the assets of one container in order.
+	bool CalculateAllEntriesABOrAsset(std::vector<Common::FileStructure> const& entries, DAIXProcess::Deadline deadline) {
+		auto const current_dir = std::filesystem::current_path();
+		for (auto const& entry : entries) {
+			if (!CalculateABOrAsset(current_dir, entry.PNG_ActualName, entry.AssetOrBundle_Filename, deadline)) return false;
 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
 		}
-		++ABOrAssetCompiled;
+		return true;
 	}
 
-	// Invoke UAFGJ to insert a PNG into an AssetBundle/sharedassets file.
-	// UAFGJ handles Unity asset injection for console builds.
-	// It uses UABEA’s asset parsing to locate Texture2D objects and replace
-	// their serialized image data with a newly encoded PNG (usually DXT5 or NX format).
-
-	void CalculateABOrAsset(std::filesystem::path const& uafgj_loc, std::string const& input_file, std::string const& container) {
-
-		if (container.empty()) {
-			return;
-		}
-
-#ifdef _WIN32
-		std::string const ext = ".exe";
-#else
-		std::string const ext = "";
-#endif
-
-		std::filesystem::path const uafgj_path = (uafgj_loc / ("UAFGJ" + ext));
-
-#ifdef _WIN32
-		std::string const uafgj_command = "\"" + uafgj_path.string() + "\" \"" + container + "\" \"" + input_file + "\"";
-#else
-		std::string const uafgj_command = uafgj_path.string() + " \"" + container + "\" \"" + input_file + "\"";
-#endif
-		//std::cout << "Command: " << ab_command << std::endl;
-		if (Common::executeBatch(uafgj_command.c_str()) != 0) {
-			LOG("Command failed: " + uafgj_command, HERE, "Maid");
-		}
+	bool CalculateABOrAsset(std::filesystem::path const& location, std::string const& input_file, std::string const& container,
+		DAIXProcess::Deadline deadline) {
+		if (container.empty()) return true;
+		auto const tool = location / DAIXProcess::ExecutableName("UAFGJ");
+		return Maid::RunCompiler(tool, {DAIXProcess::PathArgument(container), DAIXProcess::PathArgument(input_file)}, container, deadline);
 	}
 }

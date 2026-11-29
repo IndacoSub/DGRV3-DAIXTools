@@ -29,7 +29,7 @@ namespace Bugvac
 			public string second;
 		}
 
-		public static Dictionary<string, bool> ConfigMap = new Dictionary<string, bool>();
+		public static Dictionary<string, bool> ConfigMap = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         // Names: full name pairs used for normal swapping.
         // DashNames: dash-prefixed fragments used to swap partial matches.
         // Example DashName: { "K-Kaede", "A-Akamatsu" }
@@ -213,93 +213,46 @@ namespace Bugvac
 		static void ReadConfig(string file)
 		{
 			Console.WriteLine("Reading configuration file: " + file);
-
-			if(!File.Exists(file))
+			if (!File.Exists(file))
 			{
 				Console.WriteLine("The configuration file was not found.");
 				return;
 			}
 
-			using (StreamReader sr = new StreamReader(file))
+			var parsed = new Dictionary<string, (bool? Value, int Line)>(StringComparer.OrdinalIgnoreCase);
+			char[] whitespace = { ' ', '\t', '\r', '\n', '\v', '\f' };
+			int lineNumber = 0;
+			foreach (string raw in File.ReadLines(file))
 			{
-				long linecont = 0;
-				string? temp = null;
-				while ((temp = sr.ReadLine()) != null) {
-					linecont++;
-					if(temp.Length <= 0)
-					{
-						continue;
-					}
+				lineNumber++;
+				string line = raw.Trim(whitespace);
+				if (line.Length == 0 || line[0] is '{' or '[' or '/') continue;
 
-					if(temp.StartsWith("{"))
-					{
-						continue;
-					}
-
-					if(temp.StartsWith("["))
-					{
-						continue;
-					}
-
-					if(temp.StartsWith("/"))
-					{
-						continue;
-					}
-
-					int find_equal = temp.IndexOf("=");
-					if(find_equal == -1)
-					{
-						Console.WriteLine("No assignment found in : " + linecont);
-						continue;
-					}
-
-					string parameter = temp.Substring(0, find_equal - 1);
-					string allowed_characters = ("AaBbCcDdEeFfGgHhIiJjKkLlMmNnOoPpQqRrSsTtUuVvWwXxYyZz0123456789");
-					int find_last_letter = -1;
-					foreach(char cc in parameter)
-					{
-						if(!allowed_characters.Contains(cc))
-						{
-							break;
-						}
-						find_last_letter++;
-					}
-					if(find_last_letter == -1)
-					{
-						Console.WriteLine("Couldn't read last letter in line: " + linecont + " in parameter: \"" + parameter + "\"");
-						foreach(char ch in parameter)
-						{
-							string allowed_str = allowed_characters;
-							if(allowed_str == null)
-							{
-								Console.WriteLine("Invalid characters?");
-								return;
-							}
-							if (allowed_str.IndexOf(ch) == -1)
-							{
-								Console.WriteLine("Unrecognized character: \"" + ch + "\"");
-							}
-						}
-						continue;
-					}
-
-					parameter = parameter.Substring(0, find_last_letter + 1);
-
-					if(ConfigMap.ContainsKey(parameter))
-					{
-						string value = temp.Substring(find_equal + 1 + 1);
-						ConfigMap[parameter] = value != "FALSE";
-						Console.WriteLine("Parameter " + parameter + " recognised as " + ConfigMap[parameter]);
-					} else
-					{
-						Console.WriteLine("Setting not recognised in the ConfigMap (found in file but not in map): \"" + parameter + "\"");
-					}
+				int equals = line.IndexOf('=');
+				string key = equals < 0 ? "" : line[..equals].Trim(whitespace);
+				if (key.Length == 0)
+				{
+					Console.WriteLine("Expected a configuration assignment on line " + lineNumber + ".");
+					continue;
 				}
-				sr.Close();
-				sr.Dispose();
+				string value = line[(equals + 1)..].Trim(whitespace);
+				bool? flag = value.Equals("true", StringComparison.OrdinalIgnoreCase) ? true
+					: value.Equals("false", StringComparison.OrdinalIgnoreCase) ? false : null;
+
+				if (!parsed.TryGetValue(key, out var previous)) parsed.Add(key, (flag, lineNumber));
+				else if (previous.Value.HasValue && previous.Value != flag) parsed[key] = (null, lineNumber);
 			}
 
-			Console.WriteLine("Configuration file red!");
+			foreach (var (key, option) in parsed)
+			{
+				if (!ConfigMap.ContainsKey(key))
+					Console.WriteLine($"Unrecognized option {key} on line {option.Line}.");
+				else if (option.Value is bool flag)
+					ConfigMap[key] = flag;
+				else
+					Console.WriteLine($"Invalid or conflicting value for {key} on line {option.Line}.");
+			}
+			Console.WriteLine("Configuration file read.");
 		}
 
 		static void ViewDebugCurrentConfig()

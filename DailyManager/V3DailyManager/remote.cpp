@@ -28,9 +28,7 @@
 #include <stdexcept>
 #include <system_error>
 
-#ifdef _WIN32
-#include <Windows.h>
-#endif
+#include "../../Shared/Files.h"
 
 #include "files.h"
 #include "common.h"
@@ -41,35 +39,15 @@
 namespace Remote {
 	namespace {
 		bool WriteTextAtomically(fsys::path const& target, std::string const& content) {
-			fsys::path temporary = target;
-			temporary += ".daily-tmp";
-			{
-				std::ofstream output(temporary, std::ios::out | std::ios::trunc);
-				if (!output) return false;
-				output << content;
-				output.close();
-				if (!output) {
-					std::error_code cleanup_error;
-					fsys::remove(temporary, cleanup_error);
-					return false;
-				}
-			}
-#ifdef _WIN32
-			if (!MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-				std::error_code cleanup_error;
-				fsys::remove(temporary, cleanup_error);
-				return false;
-			}
-#else
-			std::error_code replace_error;
-			fsys::rename(temporary, target, replace_error);
-			if (replace_error) {
-				std::error_code cleanup_error;
-				fsys::remove(temporary, cleanup_error);
-				return false;
-			}
-#endif
-			return true;
+			std::error_code error;
+			DAIXFiles::TemporaryDirectory staging(target.parent_path(), error);
+			if (error) return false;
+			auto const temporary = staging.path() / target.filename();
+			std::ofstream output(temporary, std::ios::out | std::ios::trunc);
+			if (!output) return false;
+			output << content;
+			output.close();
+			return output && DAIXFiles::ReplaceFile(temporary, target, error);
 		}
 	}
 
@@ -84,36 +62,18 @@ namespace Remote {
 	//   4. If beta cloning fails, write vgit_failed.txt so DAILY can abort early
 
 	bool Clone(std::string const& repo, std::string const& repo_url, fsys::path const& current_dir, bool const& beta, std::vector<std::string> const& taken_branches) {
-
-		// Get the current git version
-		if (!VGit::GetGitVersion()) {
+		using Result = VGitUtils::CloneResult;
+		auto const result = VGitUtils::CloneRepository(current_dir, repo, repo_url, beta, taken_branches);
+		if (result == Result::Success) return true;
+		if (result == Result::GitUnavailable) {
 			std::cerr << "Git is not available in PATH." << std::endl;
-			return false;
 		}
-
-		// Clones the main branch
-		if (!VGit::CloneRepositoryMain(repo_url) || !fsys::is_directory(current_dir / repo)) {
-			std::cerr << "Could not clone repository " << repo << "." << std::endl;
-			VGitUtils::SaveToFile((current_dir / "vgit_failed.txt").string(), "main clone failed: " + repo);
-			return false;
+		else {
+			std::string const message = result == Result::BetaFailed ? "branch preparation failed: " : "main clone failed: ";
+			std::cerr << message << repo << std::endl;
+			VGitUtils::SaveToFile((current_dir / "vgit_failed.txt").string(), message + repo);
 		}
-
-		// If we want to use beta stuff
-		if (beta) {
-			// If beta failed
-			if (!VGitUtils::CloneBeta(true, repo, repo_url, taken_branches)) {
-				std::cout << std::endl;
-				std::cout << "The repository couldn't be cloned successfully!" << std::endl;
-				std::cout << std::endl;
-
-				// Save to file that it failed, so that we may exit early
-				VGitUtils::SaveToFile((current_dir / "vgit_failed.txt").string(), "branch preparation failed: " + repo);
-
-				return false;
-			}
-		}
-		if (!fsys::is_directory(current_dir / repo)) return false;
-		return true;
+		return false;
 	}
 
 	// UploadToCloud()
@@ -139,9 +99,9 @@ namespace Remote {
 		bool const is_log_repo = Common::StringContains(upload_repo_name, "-Log");
 		bool const is_spc_repo = Common::StringContains(upload_repo_name, "-SPC");
 
-		std::string const repo_path = (current_dir / upload_repo_name).string();
+		auto const repo_path = current_dir / upload_repo_name;
 		if (!fsys::is_directory(repo_path)) {
-			throw std::runtime_error("Publication failed: repository checkout is missing: " + repo_path);
+			throw std::runtime_error("Publication failed: repository checkout is missing: " + repo_path.string());
 		}
 
 		std::cout << "Upload repo name: " << upload_repo_name << " in " << current_dir << std::endl;
@@ -167,7 +127,7 @@ namespace Remote {
 		if (!VGit::AddAll(repo_path)) {
 			throw std::runtime_error("Publication failed before commit: git add failed for " + upload_repo_name);
 		}
-		int const staged_status = System::ExecuteCD(repo_path, "git diff --cached --quiet", true);
+		int const staged_status = VGit::StagedStatus(repo_path);
 		if (staged_status == 0) {
 			std::cout << "No changes to publish for " << upload_repo_name << "." << std::endl;
 			return true;
@@ -186,7 +146,7 @@ namespace Remote {
 			default_branch = VGitUtils::GetRemoteDefaultBranch(VGitUtils::GetActualRepoURL(repo_owner, upload_repo_name));
 		}
 		if (default_branch.empty()) {
-			throw std::runtime_error("Could not determine the repository's default branch for " + repo_path);
+			throw std::runtime_error("Could not determine the repository's default branch for " + repo_path.string());
 		}
 		if (!VGit::Push(repo_path, "origin", default_branch)) {
 			throw std::runtime_error("Partial publication: local commit and tag exist, but branch push failed for " + upload_repo_name);

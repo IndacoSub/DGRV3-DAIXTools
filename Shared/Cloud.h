@@ -42,9 +42,6 @@ namespace Cloud {
 	inline const std::string dl_repo_name_pc = "";
 	inline const std::string dl_repo_name_switch = "";
 	inline const std::string dl_repo_name_xbox = "";
-	inline std::string dl_branch{};
-	inline std::string dl_repo_name{};
-
 	inline std::string DownloadRepoOwner() {
 		return dl_repo_owner.empty() ? repo_owner : dl_repo_owner;
 	}

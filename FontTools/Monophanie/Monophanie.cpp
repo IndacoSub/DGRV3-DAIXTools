@@ -34,6 +34,7 @@
 #include <errno.h>
 
 #include "../Common/Common.h"
+#include "../../Shared/Archive.h"
 
 int main() {
 
@@ -63,16 +64,7 @@ int main() {
 	// 7za is required to extract SPCTool and HTFont archives.
 	// These archives contain font-related SPC/STX/SRDV tools and assets.
 
-#ifdef _WIN32
-	std::filesystem::path const _7za = where / "7za.exe";
-
-	if (!std::filesystem::exists(_7za)) {
-		LOG("ERROR: 7za could not be found!", HERE, "Monophanie");
-		return EXIT_FAILURE;
-}
-#else
-	std::filesystem::path const _7za = "7za";
-#endif
+	auto const seven_zip = DAIXArchive::SevenZipExecutable(where);
 
 	std::filesystem::path const cur_font = current_dir / Cloud::font_repo_name;
 	if (!std::filesystem::exists(cur_font)) {
@@ -89,37 +81,13 @@ int main() {
 	// Select correct archive names depending on platform.
 	// Windows uses SPCTool.7z; Linux uses SPCTool_Linux.7z.
 
-#ifdef _WIN32
-	std::string const platform = "";
-#else
-	std::string const platform = "_Linux";
-#endif
-
-	std::filesystem::path const spctool = font_base_spc / ("SPCTool" + platform + ".7z");
-	std::filesystem::path const htfont = font_base_spc / ("HTFont" + platform + ".7z");
-
-	// Extract SPCTool archive.
-	// SPCTool is used for SPC font manipulation and rebuilding font SPCs.
-
-#ifdef _WIN32
-	std::string const extract_spctool = "\"" + _7za.string() + "\"" + std::string{ " x \"" } + spctool.string() + "\" -o\"" + font_base_spc.string() + "\" -aoa";
-#else
-	std::string const extract_spctool = "7za x \"" + spctool.string() + "\" -o\"" + font_base_spc.string() + "\" -aoa";
-#endif
-
-	Common::executeBatch(extract_spctool.c_str());
-
-	// Extract HTFont archive.
-	// HTFont.exe comes from an older version of Harmony-Tools (Redssu).
-	// It provides STX/SRDV font manipulation routines used by FontTools.
-
-#ifdef _WIN32
-	std::string const extract_htfont = "\"" + _7za.string() + "\"" + std::string{ " x \"" } + htfont.string() + "\" -o\"" + font_base_spc.string() + "\" -aoa";
-#else
-	std::string const extract_htfont = "7za x \"" + htfont.string() + "\" -o\"" + font_base_spc.string() + "\" -aoa";
-#endif
-
-	Common::executeBatch(extract_htfont.c_str());
+	for (auto const* tool : {"SPCTool", "HTFont"}) {
+		auto const archive = font_base_spc / DAIXArchive::PlatformArchiveName(tool);
+		if (!std::filesystem::is_regular_file(archive) || DAIXArchive::Extract(seven_zip, archive, font_base_spc) != 0) {
+			LOG("ERROR: Extraction failed for " + archive.string(), HERE, "Monophanie");
+			return EXIT_FAILURE;
+		}
+	}
 
 #ifndef _WIN32
 	Common::executeBatch("chmod -R +x *");

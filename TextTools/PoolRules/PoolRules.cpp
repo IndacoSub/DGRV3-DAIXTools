@@ -34,6 +34,7 @@
 #include <map>
 
 #include "../Common/Common.h"
+#include "../Common/ScriptFiles.h"
 
 // No header file?
 
@@ -111,8 +112,7 @@ public:
 	virtual compl GameEntry() = default;
 };
 
-bool CalculatePercentages(std::filesystem::path const& translated, std::filesystem::path const& untranslated, std::string const& repo, std::string const& repo_en);
-std::string ReplaceWithEnglish(std::string const& str, std::string const& repo, std::string const& repo_en);
+bool CalculatePercentages(std::filesystem::path const& translated, std::filesystem::path const& untranslated);
 
 int main() {
 
@@ -129,7 +129,7 @@ int main() {
 	}
 
 	// Pretty self-explainatory
-	bool const res = CalculatePercentages(dgrv3path, enpath, repo, repo_en);
+	bool const res = CalculatePercentages(dgrv3path, enpath);
 	if (!res) {
 		LOG("Different lines or some error! Couldn't calculate percentage(s).", HERE, "PoolRules");
 	}
@@ -140,7 +140,7 @@ int main() {
 	Common::WaitExit();
 }
 
-bool CalculatePercentages(std::filesystem::path const& translated, std::filesystem::path const& untranslated, std::string const& repo, std::string const& repo_en) {
+bool CalculatePercentages(std::filesystem::path const& translated, std::filesystem::path const& untranslated) {
 
 	// Chapters/folders
 	// Ordered list of all script folders in DGRV3.
@@ -250,11 +250,11 @@ bool CalculatePercentages(std::filesystem::path const& translated, std::filesyst
 					raw_nonempty_lines.push_back(trimmed_temp);
 				}
 
-				if (!temp.empty() && temp.front() == '{' || temp.front() == '}') {
+				if (!temp.empty() && (temp.front() == '{' || temp.front() == '}')) {
 					// Ignore brackets
 					continue;
 				}
-				if (!temp.empty() && temp.front() == '\n' || temp.front() == '\r') {
+				if (!temp.empty() && (temp.front() == '\n' || temp.front() == '\r')) {
 					continue;
 				}
 
@@ -305,16 +305,17 @@ bool CalculatePercentages(std::filesystem::path const& translated, std::filesyst
 			// Cont is an int we use to access the other vector
 			std::uint64_t cont = 0;
 			// Get the exact same file but from the english repo (the "english equivalent")
-			std::string const english_ver = ReplaceWithEnglish(file_str, repo, repo_en);
+			auto const english_ver = TextScripts::CorrespondingFile(file.path(), translated, untranslated);
+			if (english_ver.empty()) return false;
 			// Open the english equivalent
 			std::ifstream my_comparison_file(english_ver, std::ios::in | std::ios::binary);
 			// Read every single string in the file
 			while (std::getline(my_comparison_file, temp)) {
-				if (!temp.empty() && temp.front() == '{' || temp.front() == '}') {
+				if (!temp.empty() && (temp.front() == '{' || temp.front() == '}')) {
 					// Ignore brackets
 					continue;
 				}
-				if (!temp.empty() && temp.front() == '\n' || temp.front() == '\r') {
+				if (!temp.empty() && (temp.front() == '\n' || temp.front() == '\r')) {
 					continue;
 				}
 				temp = std::regex_replace(temp, std::regex("\r"), "");
@@ -652,30 +653,4 @@ bool CalculatePercentages(std::filesystem::path const& translated, std::filesyst
 	file_line_test.close();
 
 	return true;
-}
-
-// Convert a translated file path into its English equivalent.
-// Example:
-//   "DGRV3/chapter3/scene_12.txt"
-// → "DGRV3_EN/chapter3/scene_12.txt"
-
-std::string ReplaceWithEnglish(std::string const& str,
-	std::string const& repo,
-	std::string const& repo_en)
-{
-	std::filesystem::path p(str);
-	std::filesystem::path new_path;
-
-	bool replaced = false;
-	for (auto const& part : p) {
-		if (!replaced && part == repo) {
-			new_path /= repo_en; // append replacement segment
-			replaced = true;
-		}
-		else {
-			new_path /= part;    // append original segment
-		}
-	}
-
-	return new_path.string();
 }
