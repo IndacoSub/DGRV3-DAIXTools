@@ -74,14 +74,14 @@ namespace VGitUtils {
 		std::string line;
 		std::string branch;
 		if (status == 0) {
+			std::string const prefix = "ref: refs/heads/";
 			while (std::getline(output, line)) {
-				constexpr char const* prefix = "ref: refs/heads/";
 				if (line.rfind(prefix, 0) != 0) continue;
-				auto const end = line.find(" HEAD", std::string(prefix).size());
-				if (end != std::string::npos) {
-					branch = line.substr(std::string(prefix).size(), end - std::string(prefix).size());
-					break;
-				}
+				auto const separator = line.find('\t', prefix.size());
+				if (separator == std::string::npos || separator == prefix.size() ||
+					line.compare(separator + 1, std::string::npos, "HEAD") != 0) continue;
+				branch = line.substr(prefix.size(), separator - prefix.size());
+				break;
 			}
 		}
 		output.close();

@@ -74,6 +74,17 @@ namespace Common {
 #endif
 	}
 
+	inline int RunShellCommand(std::string command) {
+#ifdef _WIN32
+		// cmd.exe /c can strip the first and last quotes from a command. Give
+		// it an outer pair so the executable and its arguments stay quoted.
+		if (!command.empty() && command.front() == '"' && command.compare(0, 2, "\"\"") != 0) {
+			command = '"' + command + '"';
+		}
+#endif
+		return NormalizeStatus(std::system(command.c_str()));
+	}
+
 #ifdef CPP20
 	inline void DoLog(std::string const& message, std::source_location const& where, std::string const& project) {
 #else
@@ -107,8 +118,8 @@ namespace Common {
 				if (!argument.empty()) command += " " + argument;
 			}
 		}
-		if (!silent) LOG("[" DAIX_COMMON_TOOL_NAME "] Running external command.", HERE, "Common");
-		return NormalizeStatus(std::system(command.c_str()));
+		if (!silent) LOG(("[" DAIX_COMMON_TOOL_NAME "] Running external command.") + command, HERE, "Common");
+		return RunShellCommand(std::move(command));
 	}
 
 	inline int executeBatch(const char* full_batch_file_name, std::filesystem::path const& working_directory) {
@@ -121,8 +132,8 @@ namespace Common {
 			command = "cd \"" + working_directory.string() + "\" && " + command;
 #endif
 		}
-		std::cout << "[" DAIX_COMMON_TOOL_NAME "] Running external command." << std::endl;
-		return NormalizeStatus(std::system(command.c_str()));
+		std::cout << "[" DAIX_COMMON_TOOL_NAME "] Running external command " << command << std::endl;
+		return RunShellCommand(std::move(command));
 	}
 
 	inline std::pair<std::string, std::string> GetTime(void) {

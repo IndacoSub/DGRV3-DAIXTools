@@ -12,7 +12,7 @@
 // GitHub access. GitHub account passwords are not accepted for HTTPS Git;
 // github_token is a personal access token used by GitAuth.
 namespace Cloud {
-	inline const std::string github_username = "";
+	inline const std::string github_username = "IndacoSub";
 	inline const std::string github_token = "";
 
 	// Owner and repository names for the project's source repositories.
@@ -36,8 +36,8 @@ namespace Cloud {
 	inline const std::string daily_alt_spc_repo_name = "DGRV3-Daily-SPC";
 
 	// The base-file download repositories are separate from the GFX source repos.
-	inline const std::string dl_repo_owner = "";
-	inline const std::string dl_repo_username = "";
+	inline const std::string dl_repo_owner = "IndacoSub";
+	inline const std::string dl_repo_username = "IndacoSub";
 	inline const std::string dl_repo_token = "";
 	inline const std::string dl_repo_name_pc = "";
 	inline const std::string dl_repo_name_switch = "";
